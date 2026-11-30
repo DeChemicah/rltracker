@@ -48,6 +48,11 @@ def init():
     # First run on this PC: replays of games played before now are never imported or deleted
     # (the app only works with games played after it was installed).
     backfill_match_guids()
+    try:  # friends' games you played in count as yours (e.g. after an update, or you set your name)
+        from . import share
+        share.claim_mine()
+    except Exception:
+        pass
     cfg = store.load_config()
     if not cfg.get("protect_before") and not cfg.get("config_error"):
         cfg["protect_before"] = datetime.now().replace(microsecond=0).isoformat()
@@ -309,7 +314,7 @@ def refresh_stats():
     with store.conn() as c:
         rows = [dict(r) for r in c.execute("SELECT match_id, track FROM replay_files WHERE status='extracted' AND match_id IS NOT NULL")]
     with store.conn() as c:  # friends' shared games keep their track in data/tracks/<id>.npz
-        rows += [{"match_id": r["id"], "track": _track_path(r["id"])} for r in c.execute("SELECT id FROM matches WHERE origin='shared'")]
+        rows += [{"match_id": r["id"], "track": _track_path(r["id"])} for r in c.execute("SELECT id FROM matches WHERE path LIKE 'shared:%'")]
     for r in rows:
         m = store.get_match(r["match_id"])
         if m and m.get("rstats_version") != replay_stats.STATS_VERSION and os.path.exists(r["track"]):

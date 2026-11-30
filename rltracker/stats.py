@@ -89,6 +89,7 @@ def detect_me(matches: list[dict], cfg: dict) -> list[str]:
     # Best signal: the profile card in the corner of post-game screens.
     cards: Counter = Counter()
     card_display: dict[str, str] = {}
+    matches = [m for m in matches if not str(m.get("path") or "").startswith("shared:")]  # games a friend recorded
     for m in matches:
         lp = m.get("local_player")
         if lp and norm_name(lp):
@@ -131,14 +132,14 @@ def sharers() -> dict:
         return c
     c["at"] = _time.monotonic()
     with store.conn() as db:
-        key = tuple(db.execute("SELECT count(*), max(id) FROM matches WHERE origin='shared'").fetchone())
+        key = tuple(db.execute("SELECT count(*), max(id), sum(origin='own') FROM matches WHERE path LIKE 'shared:%'").fetchone())
         if key == c["key"]:
             return c
         try:
             names = {r[0]: r[1] for r in db.execute("SELECT id, name FROM shared_senders")}
         except Exception:  # no shared games yet
             names = {}
-        rows = db.execute("SELECT data FROM matches WHERE origin='shared'").fetchall() if key[0] else []
+        rows = db.execute("SELECT data FROM matches WHERE path LIKE 'shared:%'").fetchall() if key[0] else []
     mine = _id_config()["ids"]
     by_sender: dict[str, set] = defaultdict(set)
     for (raw,) in rows:
@@ -179,6 +180,13 @@ def sharer_side(m: dict):
     if named[0] != named[1]:
         return (0 if named[0] > named[1] else 1), None
     return None, None
+
+
+def saved_by(m: dict) -> str | None:
+    """Your game that a friend saved (you played in it; it came in with their shared games)."""
+    if m.get("origin") == "shared" or not str(m.get("path") or "").startswith("shared:"):
+        return None
+    return sharers()["names"].get(m.get("from_friend") or (m.get("shared_by") or [None])[0]) or "a friend"
 
 
 def shared_from(m: dict) -> str | None:
@@ -1010,8 +1018,9 @@ def history() -> list[dict]:
             "result": m["result"], "is_final": m.get("is_final"), "hidden": m["hidden"], "edited": m["edited"],
             "duplicate_of": m.get("duplicate_of"), "recycled": bool(m.get("deleted_at")),
             "columns": m.get("columns", []), "teams": teams, "my_index": my_index, "mvp": m["mvp"],
-            "has_replay": bool(m.get("replay")), "source": m.get("source") or "older",
-            "shared_from": shared_from(m), "with_you": m.get("origin") == "shared" and any(
+            "has_replay": bool(m.get("replay")) and not str(m.get("path") or "").startswith("shared:"),
+            "source": m.get("source") or "older",
+            "shared_from": shared_from(m), "saved_by": saved_by(m), "with_you": m.get("origin") == "shared" and any(
                 p.get("key") == "me" for t in m["teams"] for p in t["players"]),
         })
     return out

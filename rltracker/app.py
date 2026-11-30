@@ -330,6 +330,9 @@ def api_settings_put():
     if "session_cutoff_min" in body:
         cfg["session_cutoff_min"] = max(5, min(600, int(body["session_cutoff_min"])))
     store.save_config(cfg)
+    if "player_names" in body or "aliases" in body:  # now you can be found in friends' games you played in
+        from . import share
+        share.claim_mine()
     scanner.poke()
     return jsonify(ok=True)
 

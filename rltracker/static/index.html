@@ -583,7 +583,7 @@ function drawHistory(){
   const NC = head.length;
   const body = rows.map(m=>{
     const p = myP(m), mates = m.my_index ? m.teams[m.my_index[0]].players.filter((_,i)=>i!==m.my_index[1]).map(x=>P(x.key, x.alias||x.name)).join(', ') : '';
-    const flags = [m.shared_from?`from ${esc(m.shared_from)}${m.with_you?' (with you)':''}`:'', m.has_replay?'replay ✓':'', m.hidden?'hidden':'', m.duplicate_of?'duplicate':'', !m.is_final?'mid-game':'', !m.my_index && !m.shared_from?'you not in it':''].filter(Boolean);
+    const flags = [m.shared_from?`from ${esc(m.shared_from)}${m.with_you?' (with you)':''}`:'', m.saved_by?`saved by ${esc(m.saved_by)}`:'', m.has_replay?'replay ✓':'', m.hidden?'hidden':'', m.duplicate_of?'duplicate':'', !m.is_final?'mid-game':'', !m.my_index && !m.shared_from?'you not in it':''].filter(Boolean);
     const open = H.open.has(m.id);
     return `<tr class="click hrow ${open?'opened':''}" data-id="${m.id}" style="${m.hidden||m.duplicate_of?'opacity:.5':''}">
       <td class="l"><span class="caret">${open?'▾':'▸'}</span> ${fmtDate(m.played_at)}</td><td>${resultBadge(m.result)}</td>
@@ -2424,7 +2424,7 @@ async function renderShareSettings(){
   const impMsg = !imp ? '' : imp.stage === 'upload' ? 'Loading the file…'
     : imp.running ? `Adding ${imp.name ? esc(imp.name) + "'s" : 'the'} games: ${imp.done} of ${imp.total}…`
     : imp.error && !imp.done ? `<span class="bad">${esc(imp.error)}</span>`
-    : `Imported ${imp.name ? esc(imp.name) + "'s file" : 'the file'}: <b>${imp.imported}</b> new game${imp.imported===1?'':'s'}${imp.dupes ? `, ${imp.dupes} already here` : ''}${imp.skipped ? `, <span class="bad">${imp.skipped} skipped</span> (see Skipped files above)` : ''}. See them in <span class="plink" onclick="go('history', ()=>{ H.whose='friends'; })">Games › Friends' games</span>.${imp.error ? ` <span class="bad">${esc(imp.error)}</span>` : ''}`;
+    : `Imported ${imp.name ? esc(imp.name) + "'s file" : 'the file'}: <b>${imp.imported}</b> new game${imp.imported===1?'':'s'}${imp.dupes ? `, ${imp.dupes} already here` : ''}${imp.skipped ? `, <span class="bad">${imp.skipped} skipped</span> (see Skipped files above)` : ''}. ${imp.yours ? ` <b>${imp.yours}</b> of them you played in, so they're now in your own games and stats.` : ''} See them in <span class="plink" onclick="go('history', ()=>{ H.whose='friends'; })">Games › Friends' games</span>.${imp.error ? ` <span class="bad">${esc(imp.error)}</span>` : ''}`;
   const prog = bf ? (bf.running ? `Sending your existing games: ${bf.done} of ${bf.total}…`
     : `Existing games: ${bf.sent} sent, ${bf.exists} already there${bf.skipped ? `, ${bf.skipped} skipped` : ''}${bf.error ? `, <span class="bad">${bf.error} failed</span>` : ''}.`) : '';
   host.innerHTML = `<h3>Share games with friends</h3>
@@ -2441,7 +2441,7 @@ async function renderShareSettings(){
     ${S.last_error ? `<div class="bad" style="margin-top:4px">Last problem: ${esc(S.last_error)}</div>` : ''}
     <label class="inl" style="margin-top:12px"><input type="checkbox" id="shIn" ${S.receive?'checked':''}> Add my friends' games from this folder</label>
     ${S.receive || S.received.games ? `<label class="inl" style="margin-top:6px"><input type="checkbox" id="shPool" ${S.pool?'checked':''}> Also use friends' games for the big-picture numbers: the xG model, Stats percentiles and play styles</label>` : ''}
-    ${S.receive || S.received.games ? `<div style="margin-top:6px">From friends: <b>${S.received.games}</b> game${S.received.games===1?'':'s'}${S.received.friends.length ? ' · ' + S.received.friends.map(f=>`${esc(f.name)} ${f.imported} new${f.dupes ? `, ${f.dupes} already here` : ''}${f.skipped ? `, <span class="bad">${f.skipped} skipped</span>` : ''}`).join(' · ') : ' (nothing yet)'}</div>
+    ${S.receive || S.received.games || S.received.yours ? `<div style="margin-top:6px">From friends: <b>${S.received.games}</b> game${S.received.games===1?'':'s'}${S.received.yours ? ` · <b>${S.received.yours}</b> you played in (counted as your games)` : ''}${S.received.friends.length ? ' · ' + S.received.friends.map(f=>`${esc(f.name)} ${f.imported} new${f.dupes ? `, ${f.dupes} already here` : ''}${f.skipped ? `, <span class="bad">${f.skipped} skipped</span>` : ''}`).join(' · ') : ' (nothing yet)'}</div>
       <div class="hint">Where they show: <b>Games › Friends' games</b>, each friend on <b>People</b> and on <b>Home</b> (pick them under Viewing), and <b>Records › Universal</b>.
         They're kept apart from yours: your own stats, records and sessions only ever use your games. Each file is checked before it's added; the shared folder itself is never changed.</div>
       ${S.received.problems.length ? `<details style="margin-top:6px"><summary class="hint">Skipped files (${S.received.problems.length})</summary><table style="margin-top:6px">${S.received.problems.map(p=>`<tr><td class="l">${esc(p.name)}</td><td class="l mono">${esc((p.match_guid||'').slice(0,12))}</td><td class="l">${esc(p.error||'')}</td></tr>`).join('')}</table></details>` : ''}` : ''}

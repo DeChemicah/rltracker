@@ -485,7 +485,41 @@ def receive_scan() -> dict:
         out["read"] += 1
         if status in ("imported", "skipped"):
             out[status] += 1
+    if out["imported"]:
+        out["yours"] = claim_mine()
     return out
+
+
+def claim_mine() -> int:
+    """Friends' games you played in become your games: a game you played is yours, whoever saved the replay.
+    You're found only by your account id (learned from your own replays) or a name you set in Settings, never by a
+    guess, and never as the friend who shared it. The game keeps where it came from (data from_friend, path
+    "shared:<guid>"). Returns how many games moved."""
+    from . import stats
+    cfg = store.load_config()
+    names = [n for n in cfg.get("player_names") or [] if n.strip()]
+    names += [a["name"] for a in cfg.get("aliases") or [] if (a.get("alias") or "").strip().lower() == "me"]
+    if not names and not stats._id_config()["ids"]:
+        return 0
+    with store.conn() as c:
+        rows = c.execute("SELECT id, data FROM matches WHERE origin='shared'").fetchall()
+    if not rows:
+        return 0
+    by_sender = stats.sharers()["by_sender"]
+    todo = []
+    for r in rows:
+        d = json.loads(r["data"])
+        sender = (d.get("shared_by") or [None])[0]
+        _ti, p = stats.find_me(d, names)
+        if p is not None and p.get("platform_id") not in (by_sender.get(sender) or ()):
+            d["from_friend"] = sender
+            todo.append((store._dump(d), r["id"]))
+    if todo:
+        store.backup_named("before-friends-games-you-played")
+        with store._lock, store.conn() as c:
+            c.executemany("UPDATE matches SET origin='own', data=? WHERE id=? AND origin='shared'", todo)
+        stats._sharers_cache.update(key=None, at=0.0)
+    return len(todo)
 
 
 def received() -> dict:
@@ -499,6 +533,7 @@ def received() -> dict:
         bad = [dict(r) for r in c.execute("SELECT sender, match_guid, error, seen_at FROM shared_files "
                                           "WHERE status='skipped' ORDER BY seen_at DESC LIMIT 20")]
         games = c.execute("SELECT count(*) FROM matches WHERE origin='shared'").fetchone()[0]
+        yours = c.execute("SELECT count(*) FROM matches WHERE origin='own' AND path LIKE 'shared:%'").fetchone()[0]
     from . import stats
     alias_ids = store.load_config().get("alias_ids") or {}
     sh = stats.sharers()["by_sender"]
@@ -506,7 +541,7 @@ def received() -> dict:
     def key(sender, name):  # their profile key: your own alias for one of their accounts, else their name
         a = next((alias_ids[p] for p in sorted(sh.get(sender) or ()) if alias_ids.get(p)), None) or name
         return "@" + a.lower() if a else None
-    return {"games": games, "friends": [{**v, "name": names.get(k) or k, "key": key(k, names.get(k))} for k, v in by.items()],
+    return {"games": games, "yours": yours, "friends": [{**v, "name": names.get(k) or k, "key": key(k, names.get(k))} for k, v in by.items()],
             "problems": [{**b, "name": names.get(b["sender"]) or b["sender"]} for b in bad]}
 
 
@@ -662,6 +697,7 @@ def _import_bundle(path: str):
             except OSError:
                 pass
         zf.close()
+        st["yours"] = claim_mine()
     except Reject as e:
         st["error"] = str(e)
     except Exception as e:
