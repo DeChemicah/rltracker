@@ -491,7 +491,7 @@ async function renderRecords(){
   document.querySelectorAll('#view [data-id]').forEach(el=>el.onclick=()=>openGame(+el.dataset.id));
 }
 
-const H = { sort:'date', dir:-1, q:'', result:'all', mode:'all', ranked:'all', withP:'', from:'', to:'', showAll:false, replayOnly:false, open:new Set(), data:null };
+const H = { whose:'mine', sort:'date', dir:-1, q:'', result:'all', mode:'all', ranked:'all', withP:'', from:'', to:'', showAll:false, replayOnly:false, open:new Set(), data:null };
 
 // Recreated in-game scoreboard for one match.
 function scoreboard(m){
@@ -524,10 +524,13 @@ async function renderHistory(){
   const data = H.data = await api('/api/history');
   if (state.view !== 'history') return;
   const modes = [...new Set(data.map(m=>m.playlist))].sort();
+  const nShared = data.filter(m=>m.shared_from).length;
+  if (!nShared) H.whose = 'mine';
   const aliasSet = new Map();
   data.forEach(m=>m.teams.forEach(t=>t.players.forEach(p=>{ if(p.alias && p.alias.toLowerCase()!=='me') aliasSet.set(p.alias,1); })));
   $('#view').innerHTML = `
     <div class="card" style="margin-bottom:14px"><div class="filters" style="margin:0">
+      ${nShared ? `<div class="chips" data-h="whose">${[['mine','My games'],['friends',`Friends' games (${nShared})`],['all','Both']].map(([v,t])=>`<button data-v="${v}" class="${H.whose===v?'on':''}">${t}</button>`).join('')}</div>` : ''}
       <input class="e name" id="hq" placeholder="Search player or alias…" value="${esc(H.q)}" style="width:220px">
       <div class="chips" data-h="result">${[['all','All'],['W','Wins'],['L','Losses']].map(([v,t])=>`<button data-v="${v}" class="${H.result===v?'on':''}">${t}</button>`).join('')}</div>
       <div class="chips" data-h="mode">${[['all','All modes'],...modes.map(x=>[x,x])].map(([v,t])=>`<button data-v="${v}" class="${H.mode===v?'on':''}">${t}</button>`).join('')}</div>
@@ -554,7 +557,8 @@ async function renderHistory(){
 function drawHistory(){
   const q = H.q.trim().toLowerCase();
   let rows = H.data.filter(m=>{
-    if (!H.showAll && (m.hidden || m.duplicate_of || !m.my_index)) return false;
+    if (H.whose==='mine' && m.shared_from || H.whose==='friends' && !m.shared_from) return false;
+    if (!H.showAll && (m.hidden || m.duplicate_of || !m.my_index && !m.shared_from)) return false;
     if (H.replayOnly && !m.has_replay) return false;
     if (H.result!=='all' && m.result!==H.result) return false;
     if (H.mode!=='all' && m.playlist!==H.mode) return false;
@@ -579,7 +583,7 @@ function drawHistory(){
   const NC = head.length;
   const body = rows.map(m=>{
     const p = myP(m), mates = m.my_index ? m.teams[m.my_index[0]].players.filter((_,i)=>i!==m.my_index[1]).map(x=>P(x.key, x.alias||x.name)).join(', ') : '';
-    const flags = [m.has_replay?'replay ✓':'', m.hidden?'hidden':'', m.duplicate_of?'duplicate':'', !m.is_final?'mid-game':'', !m.my_index?'you not in it':''].filter(Boolean);
+    const flags = [m.shared_from?`from ${esc(m.shared_from)}${m.with_you?' (with you)':''}`:'', m.has_replay?'replay ✓':'', m.hidden?'hidden':'', m.duplicate_of?'duplicate':'', !m.is_final?'mid-game':'', !m.my_index && !m.shared_from?'you not in it':''].filter(Boolean);
     const open = H.open.has(m.id);
     return `<tr class="click hrow ${open?'opened':''}" data-id="${m.id}" style="${m.hidden||m.duplicate_of?'opacity:.5':''}">
       <td class="l"><span class="caret">${open?'▾':'▸'}</span> ${fmtDate(m.played_at)}</td><td>${resultBadge(m.result)}</td>
@@ -2420,7 +2424,7 @@ async function renderShareSettings(){
   const impMsg = !imp ? '' : imp.stage === 'upload' ? 'Loading the file…'
     : imp.running ? `Adding ${imp.name ? esc(imp.name) + "'s" : 'the'} games: ${imp.done} of ${imp.total}…`
     : imp.error && !imp.done ? `<span class="bad">${esc(imp.error)}</span>`
-    : `Imported ${imp.name ? esc(imp.name) + "'s file" : 'the file'}: <b>${imp.imported}</b> new game${imp.imported===1?'':'s'}${imp.dupes ? `, ${imp.dupes} already here` : ''}${imp.skipped ? `, <span class="bad">${imp.skipped} skipped</span> (see Skipped files above)` : ''}.${imp.error ? ` <span class="bad">${esc(imp.error)}</span>` : ''}`;
+    : `Imported ${imp.name ? esc(imp.name) + "'s file" : 'the file'}: <b>${imp.imported}</b> new game${imp.imported===1?'':'s'}${imp.dupes ? `, ${imp.dupes} already here` : ''}${imp.skipped ? `, <span class="bad">${imp.skipped} skipped</span> (see Skipped files above)` : ''}. See them in <span class="plink" onclick="go('history', ()=>{ H.whose='friends'; })">Games › Friends' games</span>.${imp.error ? ` <span class="bad">${esc(imp.error)}</span>` : ''}`;
   const prog = bf ? (bf.running ? `Sending your existing games: ${bf.done} of ${bf.total}…`
     : `Existing games: ${bf.sent} sent, ${bf.exists} already there${bf.skipped ? `, ${bf.skipped} skipped` : ''}${bf.error ? `, <span class="bad">${bf.error} failed</span>` : ''}.`) : '';
   host.innerHTML = `<h3>Share games with friends</h3>
@@ -2436,9 +2440,10 @@ async function renderShareSettings(){
     ${prog ? `<div class="hint" style="margin-top:4px">${prog}</div>` : ''}
     ${S.last_error ? `<div class="bad" style="margin-top:4px">Last problem: ${esc(S.last_error)}</div>` : ''}
     <label class="inl" style="margin-top:12px"><input type="checkbox" id="shIn" ${S.receive?'checked':''}> Add my friends' games from this folder</label>
-    ${S.receive || S.received.games ? `<label class="inl" style="margin-top:6px"><input type="checkbox" id="shPool" ${S.pool?'checked':''}> Use friends' games for the big-picture numbers: the xG model, Stats percentiles and play styles, plus friends' own games on People</label>` : ''}
+    ${S.receive || S.received.games ? `<label class="inl" style="margin-top:6px"><input type="checkbox" id="shPool" ${S.pool?'checked':''}> Also use friends' games for the big-picture numbers: the xG model, Stats percentiles and play styles</label>` : ''}
     ${S.receive || S.received.games ? `<div style="margin-top:6px">From friends: <b>${S.received.games}</b> game${S.received.games===1?'':'s'}${S.received.friends.length ? ' · ' + S.received.friends.map(f=>`${esc(f.name)} ${f.imported} new${f.dupes ? `, ${f.dupes} already here` : ''}${f.skipped ? `, <span class="bad">${f.skipped} skipped</span>` : ''}`).join(' · ') : ' (nothing yet)'}</div>
-      <div class="hint">Friends' games are kept apart: your own stats, records and sessions only ever use your games. Each file is checked before it's added; the shared folder itself is never changed.</div>
+      <div class="hint">Where they show: <b>Games › Friends' games</b>, each friend on <b>People</b> and on <b>Home</b> (pick them under Viewing), and <b>Records › Universal</b>.
+        They're kept apart from yours: your own stats, records and sessions only ever use your games. Each file is checked before it's added; the shared folder itself is never changed.</div>
       ${S.received.problems.length ? `<details style="margin-top:6px"><summary class="hint">Skipped files (${S.received.problems.length})</summary><table style="margin-top:6px">${S.received.problems.map(p=>`<tr><td class="l">${esc(p.name)}</td><td class="l mono">${esc((p.match_guid||'').slice(0,12))}</td><td class="l">${esc(p.error||'')}</td></tr>`).join('')}</table></details>` : ''}` : ''}
     <div class="row" style="margin-top:10px;gap:8px">
       <button class="btn" id="shSave">Save</button>
@@ -2704,7 +2709,17 @@ function goStat(key){ go('stats', () => { ST.tab = 'all'; }); setTimeout(()=>ope
 const PP = { tab:'team' };
 async function renderPeople(){
   const v = $('#view');
-  v.innerHTML = `<div class="tabbar">${[['team','Team & lineups'],['compare','Compare players']].map(([k,l])=>`<button data-pp="${k}" class="${PP.tab===k?'on':''}">${l}</button>`).join('')}</div><div id="peopleBody"></div>`;
+  v.innerHTML = `<div class="tabbar">${[['team','Team & lineups'],['compare','Compare players']].map(([k,l])=>`<button data-pp="${k}" class="${PP.tab===k?'on':''}">${l}</button>`).join('')}</div><div id="sharedPeople"></div><div id="peopleBody"></div>`;
+  api('/api/share').then(S => {  // friends who shared their games with you: open their profile, or view them on Home
+    const fr = (S.received.friends || []).filter(f => f.key && f.imported);
+    const el = $('#sharedPeople'); if (!el || !fr.length || state.view !== 'people') return;
+    el.innerHTML = `<div class="card" style="margin-bottom:14px"><h3>Friends who shared their games</h3>
+      <div class="row" style="gap:10px;flex-wrap:wrap">${fr.map(f => `<span>${P(f.key, f.name)} <span class="hint">${f.imported} games</span>
+        <button class="btn sm" data-viewfriend="${esc(f.key)}">View on Home</button></span>`).join('')}</div>
+      <div class="hint" style="margin-top:6px">Their games are in <span class="plink" id="toFriendGames">Games › Friends' games</span>; Records › Universal counts them too.</div></div>`;
+    el.querySelectorAll('[data-viewfriend]').forEach(b => b.onclick = () => go('home', () => { state.who = b.dataset.viewfriend; state.whoName = null; state.meta = null; }));
+    $('#toFriendGames').onclick = () => go('history', () => { H.whose = 'friends'; });
+  }).catch(() => {});
   v.querySelectorAll('[data-pp]').forEach(b=>b.onclick=()=>{ PP.tab = b.dataset.pp; renderPeople(); });
   return PP.tab === 'team' ? renderTeam() : renderCompare();
 }

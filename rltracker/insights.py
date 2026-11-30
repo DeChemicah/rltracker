@@ -28,6 +28,8 @@ def load(size: str = "all", ranked: str = "all", include_unfinished: bool = Fals
     me = stats.detect_me([m for m in ms if not m["hidden"]], cfg)
     stats.mark_duplicates(ms)
     aliases = cfg.get("aliases") or []
+    if not stats.is_me_key(who):  # viewing a friend: their shared games count for them (never for you)
+        ms = ms + [m for m in store.all_matches(include_shared=True) if m.get("origin") == "shared"]
     out = []
     for m in ms:
         if m["hidden"] or m.get("duplicate_of"):
@@ -111,10 +113,10 @@ def accounts() -> dict:
     return {"accounts": out}
 
 
-def shared_games(me: list[str], aliases: list) -> list[dict]:
-    """Friends' shared games (docs/SHARING_PLAN.md), enriched like yours, when pooling is on; else [].
-    Only for big-picture numbers and other players' histories: never your own stats."""
-    if not pooling():
+def shared_games(me: list[str], aliases: list, always: bool = False) -> list[dict]:
+    """Friends' shared games (docs/SHARING_PLAN.md), enriched like yours: always for friends' own histories
+    (always=True), else only when pooling is on (the big-picture numbers). Never your own stats."""
+    if not always and not pooling():
         return []
     out = []
     for m in store.all_matches(include_hidden=False, include_shared=True):
@@ -1612,7 +1614,7 @@ def profile(key: str) -> dict | None:
     games, me, cfg, aliases = load(include_unfinished=True)
     disp = stats.my_display(me, aliases)
     if not stats.is_me_key(key):  # a friend's own games from the shared folder (games without you)
-        games = sorted(games + shared_games(me, aliases), key=lambda m: m["played_at"])
+        games = sorted(games + shared_games(me, aliases, always=True), key=lambda m: m["played_at"])
     apps = []
     for m in games:
         for ti, t in enumerate(m["teams"]):
@@ -1699,8 +1701,8 @@ def compare_players(a: str, b: str, last: int = 0, frm: str = "", to: str = "",
     ms = store.all_matches()
     me = stats.detect_me([m for m in ms if not m["hidden"]], cfg)
     stats.mark_duplicates(ms)
-    if pooling():  # friends' shared games count for them (never for you); duplicates are already merged by MatchGUID
-        ms = ms + [m for m in store.all_matches(include_shared=True) if m.get("origin") == "shared"]
+    # friends' shared games count for them (never for you); duplicates are already merged by MatchGUID
+    ms = ms + [m for m in store.all_matches(include_shared=True) if m.get("origin") == "shared"]
     aliases = cfg.get("aliases") or []
     disp = stats.my_display(me, aliases)
     pool = []

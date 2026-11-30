@@ -61,6 +61,8 @@ def apply_aliases(m: dict, aliases: list[dict], me: list[str] | None = None) -> 
                 a = idc["alias_ids"][pid]  # same account, different name
             elif pid and a and idc["alias_ids"].get(pid) != a:
                 new_links[pid] = a  # learn: this account is that alias
+            if not a and pid and pid not in idc["ids"]:
+                a = sharers()["alias"].get(pid)  # a friend who shared games with you: all their accounts as one
             p["alias"] = a
     if new_links:
         cfg = store.load_config()
@@ -115,6 +117,88 @@ def detect_me(matches: list[dict], cfg: dict) -> list[str]:
 
 
 _ids_cache = {"mtime": None, "ids": set(), "alias_ids": {}}
+_sharers_cache: dict = {"at": 0.0, "key": None, "alias": {}, "by_sender": {}, "names": {}}
+
+
+def sharers() -> dict:
+    """Friends who shared games with you (docs/SHARING_PLAN.md): their accounts, learned from their own files
+    (the player who recorded each replay). alias = {platform id: the friend's name}, so all of a friend's accounts
+    show as one person (your own aliases win); by_sender = {share id: set of platform ids}."""
+    import json as _json
+    import time as _time
+    c = _sharers_cache
+    if _time.monotonic() - c["at"] < 5:
+        return c
+    c["at"] = _time.monotonic()
+    with store.conn() as db:
+        key = tuple(db.execute("SELECT count(*), max(id) FROM matches WHERE origin='shared'").fetchone())
+        if key == c["key"]:
+            return c
+        try:
+            names = {r[0]: r[1] for r in db.execute("SELECT id, name FROM shared_senders")}
+        except Exception:  # no shared games yet
+            names = {}
+        rows = db.execute("SELECT data FROM matches WHERE origin='shared'").fetchall() if key[0] else []
+    mine = _id_config()["ids"]
+    by_sender: dict[str, set] = defaultdict(set)
+    for (raw,) in rows:
+        try:
+            m = _json.loads(raw)
+        except ValueError:
+            continue
+        snd = (m.get("shared_by") or [None])[0]
+        lp = norm_name(m.get("local_player") or "")
+        if not snd or not lp:
+            continue
+        for t in m.get("teams") or []:
+            for p in t.get("players") or []:
+                pid = p.get("platform_id")
+                if pid and pid not in mine and norm_name(p.get("replay_name") or p.get("name") or "") == lp:
+                    by_sender[snd].add(pid)
+    alias = {}
+    for snd, pids in by_sender.items():
+        for pid in pids:
+            alias.setdefault(pid, names.get(snd) or "Friend")
+    c.update(key=key, alias=alias, by_sender=dict(by_sender), names=names)
+    return c
+
+
+def sharer_side(m: dict):
+    """A friend's shared game seen from the friend who shared it: (team index, player), or (None, None)."""
+    if m.get("origin") != "shared" or len(m.get("teams") or []) != 2:
+        return None, None
+    sh = sharers()
+    pids = sh["by_sender"].get((m.get("shared_by") or [None])[0]) or set()
+    lp = norm_name(m.get("local_player") or "")
+    for ti, t in enumerate(m["teams"]):
+        for p in t["players"]:
+            if p.get("platform_id") in pids or lp and norm_name(p.get("replay_name") or p["name"]) == lp:
+                return ti, p
+    # not found (an old file without the recorder's name): the side with more of your named friends, if clear
+    named = [sum(1 for p in t["players"] if p.get("alias")) for t in m["teams"]]
+    if named[0] != named[1]:
+        return (0 if named[0] > named[1] else 1), None
+    return None, None
+
+
+def shared_from(m: dict) -> str | None:
+    """The name of the friend who shared this game (None for your own games)."""
+    if m.get("origin") != "shared":
+        return None
+    return sharers()["names"].get((m.get("shared_by") or [None])[0]) or "Friend"
+
+
+def shared_list(me: list[str], aliases: list) -> list[dict]:
+    """Every friend's shared game (not hidden), enriched like yours, seen from the friend who shared it
+    when you weren't in it. For friends' own histories and the Games list; never your own stats."""
+    out = []
+    for m in store.all_matches(include_hidden=False, include_shared=True):
+        if m.get("origin") != "shared" or len(m["teams"]) != 2:
+            continue
+        enrich(m, me)
+        apply_aliases(m, aliases, me)
+        out.append(m)
+    return out
 
 
 def _id_config():
@@ -306,8 +390,11 @@ def summary(size: str = "all", ranked: str = "all", last: int = 0, who: str = "m
         enrich(m, me)
         apply_aliases(m, aliases, me)
     me_label = my_display(me, aliases)
-    view_list = viewers(matches, me_label)
+    shared = shared_list(me, aliases)
+    view_list = viewers(matches + shared, me_label)
     who = who if any(v["key"] == who for v in view_list) else "me"
+    if not is_me_key(who):  # a friend: their shared games too (games without you)
+        matches = sorted(matches + shared, key=lambda m: m["played_at"])
     for m in matches:
         reanchor(m, who)
 
@@ -678,12 +765,7 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
         enrich(m, me)
         apply_aliases(m, aliases, me)
         if m["my"] is None and m.get("origin") == "shared":  # a friend's game without you: their side is "the team"
-            lp = norm_name(m.get("local_player") or "")
-            ti = next((i for i, t in enumerate(m["teams"]) for p in t["players"]
-                       if lp and norm_name(p.get("replay_name") or p["name"]) == lp), None)
-            if ti is None and len(m["teams"]) == 2:  # no sharer name: the side with more of your aliased friends
-                named = [sum(1 for p in t["players"] if p.get("alias")) for t in m["teams"]]
-                ti = 0 if named[0] > named[1] else 1 if named[1] > named[0] else None
+            ti = sharer_side(m)[0]
             if ti is None or len(m["teams"]) != 2:
                 continue
             m["my_team"], m["result"] = ti, _result_for(m, ti)
@@ -906,10 +988,16 @@ def history() -> list[dict]:
     me = detect_me([m for m in matches if not m["hidden"]], cfg)
     mark_duplicates(matches)
     aliases = cfg.get("aliases") or []
-    out = []
-    for m in reversed(matches):
+    for m in matches:
         enrich(m, me)
         apply_aliases(m, aliases, me)
+    matches = sorted(matches + shared_list(me, aliases), key=lambda m: m["played_at"])  # friends' games (tagged)
+    out = []
+    for m in reversed(matches):
+        if m.get("origin") == "shared" and m["my"] is None:  # a game without you: seen from the friend who shared it
+            ti, sp = sharer_side(m)
+            if ti is not None:
+                m["my"], m["my_team"], m["result"] = sp, ti, _result_for(m, ti)
         my_index = None
         if m["my"] is not None:
             my_index = [m["my_team"], m["teams"][m["my_team"]]["players"].index(m["my"])]
@@ -923,6 +1011,8 @@ def history() -> list[dict]:
             "duplicate_of": m.get("duplicate_of"), "recycled": bool(m.get("deleted_at")),
             "columns": m.get("columns", []), "teams": teams, "my_index": my_index, "mvp": m["mvp"],
             "has_replay": bool(m.get("replay")), "source": m.get("source") or "older",
+            "shared_from": shared_from(m), "with_you": m.get("origin") == "shared" and any(
+                p.get("key") == "me" for t in m["teams"] for p in t["players"]),
         })
     return out
 
@@ -942,7 +1032,13 @@ def match_detail(mid: int) -> dict | None:
     except Exception:
         m["replay_info"] = None
     m["my_index"] = None
-    if m["my"] is not None:
+    m["shared_from"] = shared_from(m)
+    if m["my"] is None and m.get("origin") == "shared":  # a friend's game without you: their side
+        ti, sp = sharer_side(m)
+        if ti is not None:
+            m["my_index"] = [ti, m["teams"][ti]["players"].index(sp)] if sp is not None else None
+            m["result"] = _result_for(m, ti)
+    elif m["my"] is not None:
         t = m["teams"][m["my_team"]]
         m["my_index"] = [m["my_team"], t["players"].index(m["my"])]
         try:  # how strong the other team was, vs the average player in your games

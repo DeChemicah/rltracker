@@ -499,7 +499,14 @@ def received() -> dict:
         bad = [dict(r) for r in c.execute("SELECT sender, match_guid, error, seen_at FROM shared_files "
                                           "WHERE status='skipped' ORDER BY seen_at DESC LIMIT 20")]
         games = c.execute("SELECT count(*) FROM matches WHERE origin='shared'").fetchone()[0]
-    return {"games": games, "friends": [{**v, "name": names.get(k) or k} for k, v in by.items()],
+    from . import stats
+    alias_ids = store.load_config().get("alias_ids") or {}
+    sh = stats.sharers()["by_sender"]
+
+    def key(sender, name):  # their profile key: your own alias for one of their accounts, else their name
+        a = next((alias_ids[p] for p in sorted(sh.get(sender) or ()) if alias_ids.get(p)), None) or name
+        return "@" + a.lower() if a else None
+    return {"games": games, "friends": [{**v, "name": names.get(k) or k, "key": key(k, names.get(k))} for k, v in by.items()],
             "problems": [{**b, "name": names.get(b["sender"]) or b["sender"]} for b in bad]}
 
 
