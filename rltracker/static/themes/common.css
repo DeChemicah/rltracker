@@ -250,3 +250,17 @@ details.about summary:hover{color:var(--text)}
 @media (max-width:640px){[id^="dg_"] .hb{min-width:60px}}
 .kspawn th.ks-all{border-left:1px solid var(--line-hi)}
 .kspawn th.ks-side{font-size:11px;color:var(--muted)}
+/* disk-space banner (warning / limit reached) */
+#spaceBanner.spbanner{margin:12px 40px 0 calc(var(--rail, 0px) + 40px);max-width:1280px;padding:10px 14px;border-radius:8px;font-size:14px;line-height:1.45}
+#spaceBanner.warn{background:color-mix(in srgb, var(--orange) 18%, transparent);border:1px solid var(--orange)}
+#spaceBanner.bad{background:color-mix(in srgb, var(--loss) 20%, transparent);border:1px solid var(--loss)}
+@media (max-width:900px){#spaceBanner.spbanner{margin:10px 16px 0}}
+/* Accounts page */
+.acct .acct-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.acct .acct-name{font-size:20px;font-weight:700}
+.acct a.btn{text-decoration:none;white-space:nowrap}
+.acct .acct-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.acct .acct-stats div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.acct .acct-stats b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acct .acct-stats span{font-size:12px;opacity:.7}
+@media (max-width:600px){.acct .acct-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}

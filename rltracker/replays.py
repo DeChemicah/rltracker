@@ -47,6 +47,7 @@ def init():
         )
     # First run on this PC: replays of games played before now are never imported or deleted
     # (the app only works with games played after it was installed).
+    backfill_match_guids()
     cfg = store.load_config()
     if not cfg.get("protect_before") and not cfg.get("config_error"):
         cfg["protect_before"] = datetime.now().replace(microsecond=0).isoformat()
@@ -174,11 +175,37 @@ def _save_data(mid: int, data: dict):
         c.execute("UPDATE matches SET data=? WHERE id=?", (store._dump(keep), mid))
 
 
-def _insert_match(data: dict) -> int:
+def _insert_match(data: dict, match_guid: str | None = None) -> int:
     with store._lock, store.conn() as c:
-        cur = c.execute("INSERT INTO matches(path, played_at, data) VALUES (?,?,?)",
-                        (data["path"], data["played_at"], store._dump(data)))
+        cur = c.execute("INSERT INTO matches(path, played_at, data, match_guid, origin) VALUES (?,?,?,?,'own')",
+                        (data["path"], data["played_at"], store._dump(data), match_guid or None))
         return cur.lastrowid
+
+
+def backfill_match_guids() -> int:
+    """Give older games their MatchGUID, from the replay header already saved in replay_files
+    (no replay file is read). Backs up the database first, once. Returns how many were filled."""
+    with store.conn() as c:
+        rows = c.execute("SELECT m.id, r.header FROM matches m JOIN replay_files r ON r.match_id = m.id "
+                         "WHERE m.match_guid IS NULL AND r.header IS NOT NULL").fetchall()
+    fill = {}
+    for r in rows:
+        try:
+            g = json.loads(r["header"]).get("match_guid")
+        except (ValueError, AttributeError):
+            continue
+        if g:
+            fill[r["id"]] = str(g)
+    if not fill:
+        return 0
+    try:
+        store.backup_named("before-match-ids")
+    except Exception:
+        pass
+    with store._lock, store.conn() as c:
+        c.executemany("UPDATE matches SET match_guid=? WHERE id=? AND match_guid IS NULL",
+                      [(g, mid) for mid, g in fill.items()])
+    return len(fill)
 
 
 def _remember_my_id(data: dict):
@@ -221,13 +248,18 @@ def process_file(path: str, mtime: float, cfg: dict) -> str:
         if not data:
             _record(row, status="no_scoreboard")
             return "no_scoreboard"
-        mid = _insert_match(data)
+        mid = _insert_match(data, hdr.get("match_guid"))
         _remember_my_id(store.get_match(mid) or {})
     meta, arrays, events = replay_extract.extract(path)
     track = replay_extract.save(str(mid), meta, arrays, events)
     row.update(match_id=mid, track=track)
     _record(row, status="extracted")
     _attach_stats(mid, track)
+    try:
+        from . import share
+        share.after_import(mid)  # sharing on: also write this game to the shared folder (never blocks the import)
+    except Exception:
+        pass
     return "extracted"
 
 
@@ -276,9 +308,11 @@ def refresh_stats():
     backfill_assists()
     with store.conn() as c:
         rows = [dict(r) for r in c.execute("SELECT match_id, track FROM replay_files WHERE status='extracted' AND match_id IS NOT NULL")]
+    with store.conn() as c:  # friends' shared games keep their track in data/tracks/<id>.npz
+        rows += [{"match_id": r["id"], "track": _track_path(r["id"])} for r in c.execute("SELECT id FROM matches WHERE origin='shared'")]
     for r in rows:
         m = store.get_match(r["match_id"])
-        if m and m.get("rstats_version") != replay_stats.STATS_VERSION:
+        if m and m.get("rstats_version") != replay_stats.STATS_VERSION and os.path.exists(r["track"]):
             _attach_stats(r["match_id"], r["track"])
 
 
@@ -311,6 +345,8 @@ def scan(state: dict | None = None) -> dict:
                 continue
             if now - mt < MIN_AGE_S or known.get(p) == mt:
                 continue
+            if store.space()["capped"]:
+                break  # storage cap reached: this replay and the rest wait for room (they're not marked as failed)
             if state is not None:
                 state["current"] = os.path.basename(p)
             try:

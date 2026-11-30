@@ -225,12 +225,63 @@ def api_export(fmt):
         "Content-Disposition": f'attachment; filename="rl-tracker-{date.today():%Y-%m-%d}.{fmt}"'})
 
 
+@app.get("/api/accounts")
+def api_accounts():
+    return jsonify(insights.accounts())
+
+
 @app.get("/api/records")
 def api_records():
     return jsonify(stats.records(player=request.args.get("player", "universal"),
                                  start=request.args.get("start", ""), end=request.args.get("end", ""),
                                  size=request.args.get("size", "all"), ranked=request.args.get("ranked", "all"),
                                  tag=request.args.get("tag", "")))
+
+
+@app.get("/api/share")
+def api_share_status():
+    from . import share
+    return jsonify(share.status())
+
+
+@app.put("/api/share")
+def api_share_put():
+    from . import share
+    return jsonify(share.save_settings(request.get_json(force=True) or {}))
+
+
+@app.post("/api/share/existing")
+def api_share_existing():
+    from . import share
+    return jsonify(share.share_existing())
+
+
+@app.get("/api/share/bundle")
+def api_share_bundle():
+    """All your games as one file for a friend (no shared folder needed)."""
+    from flask import send_file
+    from . import share
+    r = share.bundle()
+    if not r["ok"]:
+        return jsonify(r), 400
+    resp = send_file(r["path"], as_attachment=True, download_name=r["filename"], mimetype="application/zip")
+    resp.headers["X-Games"] = str(r["games"])
+    return resp
+
+
+@app.post("/api/share/import")
+def api_share_import():
+    from . import share
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"ok": False, "error": "No file was sent."}), 400
+    return jsonify(share.import_upload(f))
+
+
+@app.post("/api/share/remove")
+def api_share_remove():
+    from . import share
+    return jsonify(share.remove_mine())
 
 
 @app.get("/api/history")
@@ -272,6 +323,10 @@ def api_settings_put():
         cfg["pins"] = [str(x)[:40] for x in (body["pins"] or [])][:24]
     if "replay_retention" in body:
         cfg["replay_retention"] = bool(body["replay_retention"])
+    if "storage_warn_gb" in body or "storage_cap_gb" in body:  # disk limits (GB); the cap is never below the warning
+        warn = max(1.0, min(5000.0, float(body.get("storage_warn_gb") or cfg.get("storage_warn_gb") or store.WARN_GB)))
+        cap = max(warn, min(5000.0, float(body.get("storage_cap_gb") or cfg.get("storage_cap_gb") or store.CAP_GB)))
+        cfg["storage_warn_gb"], cfg["storage_cap_gb"] = warn, cap
     if "session_cutoff_min" in body:
         cfg["session_cutoff_min"] = max(5, min(600, int(body["session_cutoff_min"])))
     store.save_config(cfg)
@@ -332,7 +387,8 @@ def api_status():
     with store.conn() as c:
         replays_n = c.execute("SELECT COUNT(*) FROM replay_files WHERE status='extracted'").fetchone()[0]
     return jsonify({"running": scanner.state.get("running"), "last_new": scanner.state.get("last_new"),
-                    "replays": replays_n, "folders": replays.replay_folders(), "storage": store.storage_stats()})
+                    "replays": replays_n, "folders": replays.replay_folders(), "storage": store.storage_stats(),
+                    "space": store.space()})
 
 
 def main(port: int = 5177, open_browser: bool = True):

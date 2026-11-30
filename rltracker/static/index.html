@@ -28,6 +28,7 @@
     <button data-view="sessions">Sessions</button>
     <button data-view="people">People</button>
     <button data-view="records">Records</button>
+    <button data-view="accounts">Accounts</button>
     <button data-view="settings">Settings</button>
   </nav>
   <button class="updbadge" id="updBadge" hidden title="A new version of RL Tracker is ready">⬆ Update available</button>
@@ -35,6 +36,7 @@
   <div id="status"><span class="dot"></span><span id="statusText">…</span></div>
 </header>
 <div id="gbar"></div>
+<div id="spaceBanner" hidden></div>
 <main id="view"></main>
 <div id="palette"></div>
 <div id="modal"><div class="mbox" id="mbox"></div></div>
@@ -86,10 +88,18 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   state.view = b.dataset.view; render();
 });
 
+let lastView = null;
+const TIME_KEYS = ['tf', 'from', 'to', 'si'];
 function render(){ charts.forEach(c=>c.destroy()); charts=[];
   const view = state.view;
+  if (view !== lastView){  // Records has its own timeframe (all time until you change it there)
+    const pick = () => Object.fromEntries(TIME_KEYS.map(k=>[k, state[k]]));
+    if (view === 'records'){ R.outer = pick(); Object.assign(state, R.time || {tf:'all'}); }
+    else if (lastView === 'records' && R.outer){ R.time = pick(); Object.assign(state, R.outer); R.outer = null; }
+    lastView = view;
+  }
   const run = () => ({home:renderHome, stats:renderStats, people:renderPeople, sessions:renderSessions, records:renderRecords,
-                      history:renderHistory, settings:renderSettings})[view]();
+                      history:renderHistory, settings:renderSettings, accounts:renderAccounts})[view]();
   if (FILTER_VIEWS[view]) ensureMeta().then(()=>{ if (state.view===view){ drawGbar(); run(); } });
   else { drawGbar(); run(); } }
 
@@ -384,6 +394,39 @@ async function openGame(id){
 
 // ------------------------------------------------------------------ records
 const R = { player:'universal', si:-1, sess:null };  // si = session index (-1 = all time)
+// ---- your accounts, each with a link to its live rank online (RL Tracker itself never reads or stores MMR)
+const PLAT_NAME = {Steam:'Steam', Epic:'Epic Games', PS4:'PlayStation', PS5:'PlayStation', XboxOne:'Xbox', Switch:'Nintendo Switch'};
+async function renderAccounts(){
+  const r = await api('/api/accounts');
+  if (state.view !== 'accounts') return;
+  const v = $('#view');
+  if (!r.accounts.length){ v.innerHTML = `<div class="card empty">No accounts yet. They show up here after your first game is imported.</div>`; return; }
+  const card = a => {
+    const wr = a.wins + a.losses ? Math.round(100 * a.wins / (a.wins + a.losses)) : 0;
+    const other = a.names.filter(n => n !== a.name);
+    return `<div class="card acct">
+      <div class="acct-top"><div><div class="acct-name">${esc(a.name)}</div>
+        <div class="hint">${esc(PLAT_NAME[a.platform] || a.platform)}${other.length ? ` · also played as ${other.map(esc).join(', ')}` : ''}</div></div>
+        ${a.link ? `<a class="btn pri" href="${esc(a.link)}" target="_blank" rel="noopener noreferrer" title="Opens this account's public profile on rocketleague.tracker.network in your browser">Open rank ↗</a>`
+                 : `<span class="hint" title="rocketleague.tracker.network has no profile page for this platform">No rank link for this platform</span>`}</div>
+      <div class="acct-stats"><div><b>${a.games}</b><span>games</span></div><div><b>${a.wins}–${a.losses}</b><span>${wr}% wins</span></div>
+        <div><b>${esc(a.modes.map(([m,n]) => m).slice(0,3).join(' · ') || '—')}</b><span>most played</span></div>
+        <div><b>${fmtDate(a.last)}</b><span>last game</span></div></div>
+      <div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-acct="${esc(a.key)}" data-name="${esc(a.name)}">View this account's stats</button>
+        <button class="btn" data-copy="${esc(a.name)}">Copy name</button></div>
+    </div>`;
+  };
+  v.innerHTML = `<div class="card"><h3>Your accounts</h3>
+      <div class="hint">Every account you've played on, found from your replays. <b>Open rank</b> opens that account's live ranks and MMR for every playlist on rocketleague.tracker.network, in your browser.
+      RL Tracker doesn't read or save MMR (replays don't contain it, and the game is never touched), so the numbers are always the site's current ones.
+      Epic, PlayStation and Xbox links go by the name used in your latest game, so if a link shows the wrong player, search the name on the site instead.</div></div>
+    <div class="grid two">${r.accounts.map(card).join('')}</div>`;
+  v.querySelectorAll('[data-acct]').forEach(b => b.onclick = () => go('home', () => { state.who = b.dataset.acct; state.whoName = null; }));
+  v.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied ' + b.dataset.copy); } catch (e) { toast('Could not copy: ' + b.dataset.copy); }
+  });
+}
+
 async function renderRecords(){
   const W = gWindow(), S = W.start || W.end ? W : null;
   const q = new URLSearchParams({player: R.player, size: state.size, ranked: state.ranked}); if (state.tag) q.set('tag', state.tag); if (S){ q.set('start', S.start); q.set('end', S.end); }
@@ -406,7 +449,7 @@ async function renderRecords(){
       ${rest.length?`<ol class="rec-list" start="2">${rest.map(e=>`<li class="click" data-id="${e.match_id}"><div class="rl"><b class="rv">${fmt(e.value)}</b>${uni?`<span class="rn">${P(e.key, e.label)}</span>`:''}<span class="hint rd">${fmtDate(e.played_at)}</span>${resultBadge(e.result)}</div></li>`).join('')}</ol>`:''}
     </div>`;
   };
-  const statCards = r.stat_records.map(s=>recCard(s, `Most ${esc(s.label.toLowerCase())} in a game`)).join('');
+  const statCards = r.stat_records.map(s=>recCard(s, s.title ? esc(s.title) : `Most ${esc(s.label.toLowerCase())} in a game`)).join('');
   const RS_TITLE = {max_hit_speed:'Fastest ball hit (km/h)', crossbars:'Most crossbar hits', powerslides:'Most powerslides', centres:'Most centers', max_shot_speed:'Hardest shot (km/h)', max_goal_speed:'Hardest goal (km/h)', aerial_touches:'Most aerial touches',
     pct_possession:'Most possession', clears:'Most clears', bpm:'Most boost per minute', big_pads:'Most big pads', stolen:'Most pads stolen', avg_speed:'Highest average speed',
     pct_supersonic:'Most time supersonic', distance_km:'Most distance driven', pct_high_air:'Most time high in the air', dodges:'Most dodges', demos:'Most demos'};
@@ -438,7 +481,7 @@ async function renderRecords(){
     </table></div><div class="hint" style="margin-top:8px">For = our team, against = the other team, combined = both. Goals use the final score. Shown under each value: the final score, the result and the date.</div></div>` : '';
 
   $('#view').innerHTML = `<div class="filters" style="flex-wrap:wrap">${sel}</div>
-    <div class="hint" style="margin-bottom:6px">${S ? `<b style="color:var(--text)">${state.tf==='session' ? 'One session' : 'Date range'}: ${S.start ? fmtDay(S.start) : '…'} – ${S.end ? fmtDay(S.end) : '…'}</b> · ` : ''}${uni ? `Best single-game performances by anyone on your team — you and every teammate — across ${r.games} games.` : `${esc(r.players.find(p=>p.key===R.player)?.label || '')}'s records across ${r.games} games with you.`} Click any record to open that match.</div>
+    <div class="hint" style="margin-bottom:6px">${S ? `<b style="color:var(--text)">${state.tf==='session' ? 'One session' : 'Date range'}: ${S.start ? fmtDay(S.start) : '…'} – ${S.end ? fmtDay(S.end) : '…'}</b> · ` : ''}${uni ? `Best single-game performances by anyone on your team — you and every teammate — across ${r.games} games${r.shared_games ? `, including ${r.shared_games} friends' games without you (their team counts there)` : ''}.` : `${esc(r.players.find(p=>p.key===R.player)?.label || '')}'s records across ${r.games} games with you.`} Click any record to open that match.</div>
     ${top}${games}${team}
     <h3 class="sect">Individual single-game records</h3>
     <div class="grid rec-grid">${statCards || '<div class="card empty">No games yet.</div>'}</div>
@@ -460,7 +503,7 @@ function scoreboard(m){
         <div class="sb-title">${t.winner?'<small>WINNER</small>':''}<span class="sb-big">${t.score ?? '?'}</span> ${esc(t.name)}</div>
         ${cols.map(c=>`<div class="sb-col">${esc(c.label)}</div>`).join('')}
       </div>
-      ${t.players.map((p,pi)=>{
+      ${t.players.map((p,pi)=>({p,pi})).sort((x,y)=>(y.p.stats.score ?? -1)-(x.p.stats.score ?? -1)).map(({p,pi})=>{  // highest score first, like in game
         const me = m.my_index && m.my_index[0]===ti && m.my_index[1]===pi;
         return `<div class="sb-row sb-player ${me?'me':''}" style="${tmpl}">
           <div class="sb-name">${p.alias && p.alias.toLowerCase()!=='me' ? `${P(p.key, p.alias)}<small>${esc(p.name)}</small>` : P(p.key, p.name)}${m.mvp===p.name?' <span class="star" title="MVP">★</span>':''}${me?' <span class="youtag">YOU</span>':''}</div>
@@ -566,6 +609,15 @@ $('#hzoom').onclick = e => { if (e.target.id==='hzoom') closeHeatZoom(); };
 document.addEventListener('keydown', e => { if (e.key==='Escape') closeModal(); });
 
 // ------------------------------------------------------------------ settings
+function gb(n){ return n >= 1e9 ? (n/1e9).toFixed(n >= 1e10 ? 1 : 2)+' GB' : Math.round((n||0)/1e6)+' MB'; }
+// the disk-space banner under the filter bar (from /api/status, every few seconds)
+function drawSpace(sp){
+  const el = $('#spaceBanner'); if (!el || !sp) return;
+  const msg = sp.capped
+    ? `<b>Storage limit reached:</b> the RL Tracker folder is using ${gb(sp.project_bytes)} of its ${sp.cap_gb} GB limit, so new games aren't being added (nothing has been deleted). Free up space or raise the limit in Settings › Storage &amp; sessions.`
+    : sp.warn ? `<b>Storage warning:</b> RL Tracker's data is using ${gb(sp.data_bytes)} (warning at ${sp.warn_gb} GB). New games stop being added at ${sp.cap_gb} GB for the whole folder (now ${gb(sp.project_bytes)}). See Settings › Storage &amp; sessions.` : '';
+  el.hidden = !msg; el.className = sp.capped ? 'spbanner bad' : 'spbanner warn'; el.innerHTML = msg;
+}
 function kb(n){ return n >= 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.round((n||0)/1024)+' KB'; }
 function aliasRow(a){ return `<tr class="alias"><td class="l"><input class="e name an" style="width:${Math.max(22, (a.name||'').length + 3)}ch" value="${esc(a.name)}" placeholder="TuaTurndaballova"></td>
   <td class="l"><input class="e name aa" style="width:140px" value="${esc(a.alias)}" placeholder="e.g. Alex"></td>
@@ -635,6 +687,7 @@ async function renderSettings(){
     <div class="card" id="updCard"><h3>Updates</h3><div class="hint">Loading…</div></div>
     <div class="card" id="viewCard"><h3>Who appears in "Viewing"</h3><div class="hint">Loading…</div></div>
     <div class="card" id="replayCard"><h3>Replays</h3><div class="hint">Loading…</div></div>
+    <div class="card" id="shareCard"><h3>Share games with friends</h3><div class="hint">Loading…</div></div>
     <div class="card"><h3>Export &amp; live</h3>
       <div class="row"><a class="btn" href="/api/export.csv">Download CSV</a><a class="btn" href="/api/export.json">Download JSON</a><button class="btn" id="liveBtn">Open live window</button></div>
       <div class="hint" style="margin-top:8px">CSV has one row per player per game (opens in Excel / Google Sheets). JSON is the full record.
@@ -650,6 +703,10 @@ async function renderSettings(){
     <div class="card"><h3>Storage &amp; sessions</h3>
       <div>Database <b>${kb(st.storage.db_bytes)}</b> for ${st.storage.matches} matches (about ${kb(st.storage.data_bytes / Math.max(st.storage.matches,1))} each)</div>
       <div class="hint">Saved in <span class="mono">data\\rltracker.db</span> · daily backups in <span class="mono">${esc(st.storage.backup_dir)}</span></div>
+      <div style="margin-top:10px">Disk use: data <b>${gb(st.space.data_bytes)}</b> (database, match data, backups) · whole RL Tracker folder <b>${gb(st.space.project_bytes)}</b></div>
+      <div class="row" style="margin-top:6px;gap:12px;flex-wrap:wrap"><label class="inl">Warn me when the data passes <input class="e" id="spWarn" value="${st.space.warn_gb}" style="width:56px"> GB</label>
+        <label class="inl">Stop adding games when the whole folder reaches <input class="e" id="spCap" value="${st.space.cap_gb}" style="width:56px"> GB</label></div>
+      <div class="hint">At the limit, new replays and friends' games wait (nothing is deleted) and the daily backup pauses; they carry on once there's room again.</div>
       <div class="row" style="margin-top:10px"><label class="inl">Start a new session after a gap of <input class="e" id="cutoffS" value="${s.session_cutoff_min ?? 45}" style="width:56px"> minutes</label></div>
       <div class="row" style="margin-top:10px"><label class="inl">Check for new replays every <input class="e" id="poll" value="${s.poll_seconds}" style="width:50px"> s</label></div>
       <div class="row" style="margin-top:12px"><button class="btn pri" id="saveS">Save settings</button></div>
@@ -657,6 +714,7 @@ async function renderSettings(){
   document.querySelectorAll('#themePick button').forEach(b=>b.onclick=()=>setTheme(b.dataset.v));
   $('#liveBtn').onclick = openLive;
   renderReplaySettings();
+  renderShareSettings();
   renderViewingSettings(s);
   renderUpdateSettings(s, false);
   const bindDel = () => document.querySelectorAll('.delAlias').forEach(b=>b.onclick=()=>b.closest('tr').remove());
@@ -666,7 +724,8 @@ async function renderSettings(){
   $('#saveS').onclick = async ()=>{
     const aliases = [...document.querySelectorAll('#aliasTable tr.alias')].map(tr=>({ name: tr.querySelector('.an').value.trim(), alias: tr.querySelector('.aa').value.trim() })).filter(a=>a.name && a.alias);
     await api('/api/settings',{method:'PUT',body:JSON.stringify({ aliases, player_names: lines('#names'),
-      session_cutoff_min: +$('#cutoffS').value || 45, poll_seconds: +$('#poll').value || 5 })});
+      session_cutoff_min: +$('#cutoffS').value || 45, poll_seconds: +$('#poll').value || 5,
+      storage_warn_gb: +$('#spWarn').value || 20, storage_cap_gb: +$('#spCap').value || 50 })});
     toast('Settings saved'); renderSettings();
   };
 }
@@ -720,8 +779,8 @@ async function renderSessions(reuse){
         <div class="row hint" style="margin-bottom:10px">Goals ${s.goals_for}–${s.goals_against} · best game <b style="color:var(--text)">${s.best.score}</b> pts · MVPs ${s.mvps}
           <div class="spacer"></div><input class="e name" data-stag="${i}" placeholder="tag every game, Enter" style="width:180px">
           <button class="btn pri" data-sreport="${i}">Session report</button><button class="btn" data-copy="${i}">Copy for Discord</button></div>
-        <table><tr><th>Time</th><th>Result</th><th>Score</th>${STATS.map(k=>`<th>${STAT_LABEL[k]}</th>`).join('')}</tr>
-          ${s.rows.map(r=>`<tr class="click" data-id="${r.id}"><td class="l">${fmtTime(r.t)}</td><td>${resultBadge(r.result)}</td>
+        <table><tr><th class="l">#</th><th>Time</th><th>Result</th><th>Score</th>${STATS.map(k=>`<th>${STAT_LABEL[k]}</th>`).join('')}</tr>
+          ${s.rows.map(r=>`<tr class="click" data-id="${r.id}"><td class="l hint">#${[...s.rows].sort((x,y)=>x.t<y.t?-1:x.t>y.t?1:0).indexOf(r)+1}</td><td class="l">${fmtTime(r.t)}</td><td>${resultBadge(r.result)}</td>
             <td><span class="sc">${r.for ?? '?'}–${r.against ?? '?'}</span></td>${STATS.map(k=>`<td>${r.my[k] ?? '–'}</td>`).join('')}
             </tr>`).join('')}
         </table>`], ['report','Report cards', reportCard(s)],
@@ -1635,7 +1694,7 @@ async function openPlayer(key){
       <div class="spacer"></div>${p.is_me?'':`<button class="btn" id="pAlias">${p.alias?'Change alias':'Give alias'}</button>`}<button class="btn" id="pClose">Close</button></div>
     <div class="grid tiles" style="margin-top:16px">
       <div class="card tile"><div class="label">Games</div><div class="val">${p.games}</div><div class="sub">${p.mvps} MVPs</div></div>
-      ${rec(p.with, p.is_me ? 'Your record' : 'With you')}${p.is_me ? '' : rec(p.against, 'Against you')}
+      ${rec(p.with, p.is_me ? 'Your record' : 'With you')}${p.is_me ? '' : rec(p.against, 'Against you')}${!p.is_me && p.without && p.without.games ? rec(p.without, "Without you (friends' games)") : ''}
       ${STATS.map(k=>`<div class="card tile"><div class="label">${STAT_LABEL[k]} / game</div><div class="val">${num(p.averages[k], k==='score'?0:2)}</div><div class="sub">${p.share[k]!=null?`${Math.round(p.share[k])}% of team`:''}</div></div>`).join('')}
     </div>
     ${p.style ? `<h3 class="sect">Play style</h3>${styleCardHtml(p.style, p.is_me ? 'Your radar' : `${esc(p.label)}'s radar`, p.is_me ? 'You' : esc(p.label))}` : ''}
@@ -2351,6 +2410,86 @@ async function renderReplaySettings(){
 }
 
 
+// ---- Settings › Share games with friends (send side; docs/SHARING_PLAN.md)
+let shareTimer = null;
+async function renderShareSettings(){
+  const host = $('#shareCard'); if (!host) return;
+  const S = await api('/api/share');
+  if (!$('#shareCard')) return;
+  const bf = S.backfill, imp = S.import;
+  const impMsg = !imp ? '' : imp.stage === 'upload' ? 'Loading the file…'
+    : imp.running ? `Adding ${imp.name ? esc(imp.name) + "'s" : 'the'} games: ${imp.done} of ${imp.total}…`
+    : imp.error && !imp.done ? `<span class="bad">${esc(imp.error)}</span>`
+    : `Imported ${imp.name ? esc(imp.name) + "'s file" : 'the file'}: <b>${imp.imported}</b> new game${imp.imported===1?'':'s'}${imp.dupes ? `, ${imp.dupes} already here` : ''}${imp.skipped ? `, <span class="bad">${imp.skipped} skipped</span> (see Skipped files above)` : ''}.${imp.error ? ` <span class="bad">${esc(imp.error)}</span>` : ''}`;
+  const prog = bf ? (bf.running ? `Sending your existing games: ${bf.done} of ${bf.total}…`
+    : `Existing games: ${bf.sent} sent, ${bf.exists} already there${bf.skipped ? `, ${bf.skipped} skipped` : ''}${bf.error ? `, <span class="bad">${bf.error} failed</span>` : ''}.`) : '';
+  host.innerHTML = `<h3>Share games with friends</h3>
+    <div class="hint">Puts each game you play into a shared cloud folder (Google Drive, OneDrive or Dropbox) for a friend's RL Tracker to collect.
+      Each game is about 1 MB: its stats and track data, never the replay file, your notes or tags. RL Tracker never goes online for this; your cloud app syncs the folder.</div>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+      <label class="inl">Shared folder <input class="e name" id="shFolder" value="${esc(S.folder)}" placeholder="e.g. C:\Users\you\Google Drive\RL Tracker share" style="width:380px"></label>
+      <label class="inl">Your name <input class="e name" id="shName" value="${esc(S.name)}" placeholder="shown to your friends" style="width:150px"></label></div>
+    ${S.suggestions.length ? `<div class="hint" style="margin-top:6px">Cloud folders on this PC: ${S.suggestions.map(f=>`<span class="mono plink" data-shsug="${esc(f)}">${esc(f)}</span>`).join(' · ')} (click to use, then add the shared folder's name)</div>` : ''}
+    ${S.folder_error ? `<div class="bad" style="margin-top:6px">${esc(S.folder_error)}</div>` : ''}
+    <label class="inl" style="margin-top:10px"><input type="checkbox" id="shOn" ${S.enabled?'checked':''}> Share every new game I play</label>
+    <div style="margin-top:8px">${S.enabled ? 'On. ' : 'Off. '}In the shared folder: <b>${S.sent}</b> of your ${S.shareable} games (${S.sent_mb} MB)${S.id ? ` · your folder there: <span class="mono">${esc(S.id)}</span>` : ''}</div>
+    ${prog ? `<div class="hint" style="margin-top:4px">${prog}</div>` : ''}
+    ${S.last_error ? `<div class="bad" style="margin-top:4px">Last problem: ${esc(S.last_error)}</div>` : ''}
+    <label class="inl" style="margin-top:12px"><input type="checkbox" id="shIn" ${S.receive?'checked':''}> Add my friends' games from this folder</label>
+    ${S.receive || S.received.games ? `<label class="inl" style="margin-top:6px"><input type="checkbox" id="shPool" ${S.pool?'checked':''}> Use friends' games for the big-picture numbers: the xG model, Stats percentiles and play styles, plus friends' own games on People</label>` : ''}
+    ${S.receive || S.received.games ? `<div style="margin-top:6px">From friends: <b>${S.received.games}</b> game${S.received.games===1?'':'s'}${S.received.friends.length ? ' · ' + S.received.friends.map(f=>`${esc(f.name)} ${f.imported} new${f.dupes ? `, ${f.dupes} already here` : ''}${f.skipped ? `, <span class="bad">${f.skipped} skipped</span>` : ''}`).join(' · ') : ' (nothing yet)'}</div>
+      <div class="hint">Friends' games are kept apart: your own stats, records and sessions only ever use your games. Each file is checked before it's added; the shared folder itself is never changed.</div>
+      ${S.received.problems.length ? `<details style="margin-top:6px"><summary class="hint">Skipped files (${S.received.problems.length})</summary><table style="margin-top:6px">${S.received.problems.map(p=>`<tr><td class="l">${esc(p.name)}</td><td class="l mono">${esc((p.match_guid||'').slice(0,12))}</td><td class="l">${esc(p.error||'')}</td></tr>`).join('')}</table></details>` : ''}` : ''}
+    <div class="row" style="margin-top:10px;gap:8px">
+      <button class="btn" id="shSave">Save</button>
+      <button class="btn" id="shExisting" ${S.enabled && !(bf && bf.running) ? '' : 'disabled'}>Share my existing games</button>
+      <button class="btn" id="shRemove" ${S.sent ? '' : 'disabled'}>Stop and remove my shared games</button></div>
+    <h3 style="margin-top:22px">No shared folder? Send one file</h3>
+    <div class="hint">Puts all ${S.shareable} of your games in one zip file (about ${Math.max(1, Math.round(S.shareable))} MB) to send to a friend any way you like (Discord, WeTransfer, a USB stick).
+      They click <b>Import a friend's file</b> in their RL Tracker. It's a one-off copy: games you play later need a new file. Uses <b>Your name</b> above.</div>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+      <button class="btn" id="shBundle" ${S.shareable ? '' : 'disabled'}>Download my games for a friend</button>
+      <button class="btn" id="shImport" ${imp && imp.running ? 'disabled' : ''}>Import a friend's file</button>
+      <input type="file" id="shFile" accept=".zip" hidden></div>
+    ${impMsg ? `<div style="margin-top:6px">${impMsg}</div>` : ''}`;
+  const put = async body => { const r = await api('/api/share', {method:'PUT', body:JSON.stringify(body)});
+    if (!r.ok){ toast(r.error); return false; } return true; };
+  const fields = () => ({ folder: $('#shFolder').value.trim(), name: $('#shName').value.trim() });
+  document.querySelectorAll('[data-shsug]').forEach(el=>el.onclick=()=>{ $('#shFolder').value = el.dataset.shsug + '\\'; $('#shFolder').focus(); });
+  $('#shSave').onclick = async () => { if (await put(fields())) toast('Saved'); renderShareSettings(); };
+  $('#shOn').onchange = async e => { const ok = await put({...fields(), enabled: e.target.checked});
+    if (ok) toast(e.target.checked ? 'Sharing on: new games go to the shared folder' : 'Sharing off'); renderShareSettings(); };
+  if ($('#shPool')) $('#shPool').onchange = async e => { const ok = await put({pool: e.target.checked});
+    if (ok) toast(e.target.checked ? "Friends' games now feed the big-picture numbers" : 'Big-picture numbers use only your games'); state.meta = null; ST.table = null; renderShareSettings(); };
+  $('#shIn').onchange = async e => { const ok = await put({...fields(), receive: e.target.checked});
+    if (ok) toast(e.target.checked ? "Friends' games will be added from the shared folder" : "Not adding friends' games"); renderShareSettings(); };
+  $('#shExisting').onclick = async () => { const r = await api('/api/share/existing', {method:'POST'}); if (!r.ok) toast(r.error); renderShareSettings(); };
+  $('#shRemove').onclick = async () => {
+    if (!confirm(`Stop sharing and move your ${S.sent} shared games out of the shared folder? They go to this PC's Recycle Bin; your own stats are not affected.`)) return;
+    const r = await api('/api/share/remove', {method:'POST'}); toast(`Sharing off · ${r.removed} games moved to the Recycle Bin`); renderShareSettings(); };
+  $('#shBundle').onclick = async () => {
+    const name = $('#shName').value.trim();
+    if (!name){ toast('Type your name first, so your friend knows whose games these are'); $('#shName').focus(); return; }
+    if (!await put({name})) return;
+    toast(`Making the file with your ${S.shareable} games… the download starts in a moment`);
+    location.href = '/api/share/bundle';
+  };
+  $('#shImport').onclick = () => $('#shFile').click();
+  $('#shFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f);
+    $('#shImport').disabled = true; toast(`Loading ${f.name}…`);
+    try {
+      const r = await (await fetch('/api/share/import', {method:'POST', body: fd})).json();
+      if (!r.ok) toast(r.error);
+    } catch (err) { toast('The upload failed'); }
+    renderShareSettings();
+  };
+  clearTimeout(shareTimer);
+  if (imp && imp.running) shareTimer = setTimeout(()=>{ if (state.view==='settings') renderShareSettings(); }, 1000);
+  else if (bf && bf.running) shareTimer = setTimeout(()=>{ if (state.view==='settings') renderShareSettings(); }, 1500);
+}
+
 // =================================================================== redesign: filter bar, Home, Stats, search, hints
 // ---- shared filter bar (mode, ranked, timeframe, who, tag): used by Home, Stats, People and Records
 const FILTER_VIEWS = { home:1, stats:1, people:1, records:1 };
@@ -2516,7 +2655,7 @@ async function renderStatExplorer(){
     return `<span title="${better?'You are better':'They are better'}">${statFmt(r, x)}</span>`; };
   body.innerHTML = `<div class="filters" style="gap:10px"><input class="e name" id="stQ" placeholder="Filter stats… (e.g. boost, saves, powerslides)" value="${esc(ST.q)}" style="width:300px">
       <div class="chips" id="stG">${groups.map(([g,l])=>`<button data-g="${g}" class="${ST.group===g?'on':''}">${esc(l)}</button>`).join('')}</div>
-      <span class="hint">${tb.games} games · click a stat for its history · ☆ pins it to Home</span></div>
+      <span class="hint">${tb.games} games · click a stat for its history · ☆ pins it to Home${tb.pool && tb.pool.on && tb.pool.games ? ` · percentiles also use ${tb.pool.games} friends' games` : ''}</span></div>
     <div class="card"><div style="overflow-x:auto"><table class="stt"><tr><th></th><th class="l">Stat</th><th>${esc(youW())}</th><th>Avg teammate</th><th>Lobby</th><th style="min-width:130px">Percentile</th><th>Last 10</th><th>Best game</th><th>In wins</th><th>In losses</th></tr>
       ${rows.map(r=>`<tr class="click" data-stat="${r.key}"><td><button class="star ${pins.includes(r.key)?'on':''}" data-pin="${r.key}" title="${pins.includes(r.key)?'Unpin from Home':'Pin to Home'}">${pins.includes(r.key)?'★':'☆'}</button></td>
         <td class="l"><b>${esc(r.label)}</b>${r.lower_better?' <span class="hint" title="Lower is better">↓</span>':''}<div class="hint small">${esc(r.group_label)}</div></td>
@@ -2577,7 +2716,7 @@ function go(view, before){ if (before) before(); state.view = view; syncNav(); r
 const PAGES = [['Home','home'],['Stats · all stats','stats','all'],['Stats · Overview','stats','overview'],['Stats · Performance (play style, consistency, efficiency, lobby difficulty)','stats','performance'],
   ['Stats · Boost & movement (pickup map)','stats','boost'],['Stats · Positioning (heatmap)','stats','positioning'],['Stats · Wins & clutch (close games, goal differential by minute, win conditions)','stats','clutch'],['Stats · When goals happen (kickoff goals, after scoring, last 30 s)','stats','clutch'],['Stats · Fatigue & tilt (game number, losing streaks)','stats','trends'],['Stats · Why goals happen (goal causes, xG, double commits, giveaways, roles)','stats','diagnosis'],
   ['Stats · Trends & time (when you play, calendar, rivals, tags)','stats','trends'],['Games (history)','history'],['Sessions','sessions'],['People · Team & lineups','people','team'],
-  ['People · Compare players','people','compare'],['Records','records'],['Settings','settings']];
+  ['People · Compare players','people','compare'],['Records','records'],['Accounts · ranks / MMR for each of your accounts','accounts'],['Settings','settings']];
 async function openSearch(){
   const pal = $('#palette'); pal.classList.add('on');
   pal.innerHTML = `<div class="pal-box"><input id="palQ" placeholder="Search stats, pages and players… (e.g. powerslides, heatmap, a teammate's name)" autocomplete="off"><div id="palR"></div>
@@ -2740,6 +2879,7 @@ async function poll(){
   try {
     const st = await api('/api/status');
     $('.dot').classList.toggle('busy', st.running);
+    drawSpace(st.space);
     $('#statusText').textContent = st.running ? 'Checking for new replays…' : `${st.replays} replays · watching ${st.folders.length} folder${st.folders.length===1?'':'s'}`;
     // redraw only when a match was actually added (not after every folder check), and keep the scroll position
     if (lastNew !== null && st.last_new && st.last_new !== lastNew){ toast('New match added'); state.meta = null; if (!$('#modal').classList.contains('on') && state.view!=='settings') softRender(); }

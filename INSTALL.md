@@ -83,6 +83,9 @@ again. Then open http://127.0.0.1:5177.
 
 Replays of games played **before** the app was installed are never read or touched.
 
+Optional: **Settings › Share games with friends** pools games with friends, either as one file
+(**Download my games for a friend** / **Import a friend's file**) or through a shared cloud folder. See the README.
+
 ## Every day
 
 - Start: double-click the **RL Tracker** desktop shortcut (or `start.bat` in the install folder).

@@ -654,11 +654,16 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
             size: str = "all", ranked: str = "all", tag: str = "") -> dict:
     """Single-game bests for one player, or for everyone who's played on your
     team ("universal"), plus career numbers and team records. start/end (ISO times)
-    limit it to one session's games."""
+    limit it to one session's games.
+
+    Friends' shared games (docs/SHARING_PLAN.md) count too, whether you played or not: in "universal" and on a
+    friend's own tab, never on yours. In a game without you, "the team" is the side of the friend who shared it."""
     cfg = store.load_config()
     matches = store.all_matches()
     me = detect_me([m for m in matches if not m["hidden"]], cfg)
     mark_duplicates(matches)
+    if player == "universal" or not is_me_key(player):
+        matches = matches + [m for m in store.all_matches(include_shared=True) if m.get("origin") == "shared"]
     aliases = cfg.get("aliases") or []
 
     perfs, team_games = [], []
@@ -672,7 +677,17 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
             continue
         enrich(m, me)
         apply_aliases(m, aliases, me)
-        if m["my"] is None:
+        if m["my"] is None and m.get("origin") == "shared":  # a friend's game without you: their side is "the team"
+            lp = norm_name(m.get("local_player") or "")
+            ti = next((i for i, t in enumerate(m["teams"]) for p in t["players"]
+                       if lp and norm_name(p.get("replay_name") or p["name"]) == lp), None)
+            if ti is None and len(m["teams"]) == 2:  # no sharer name: the side with more of your aliased friends
+                named = [sum(1 for p in t["players"] if p.get("alias")) for t in m["teams"]]
+                ti = 0 if named[0] > named[1] else 1 if named[1] > named[0] else None
+            if ti is None or len(m["teams"]) != 2:
+                continue
+            m["my_team"], m["result"] = ti, _result_for(m, ti)
+        elif m["my"] is None:
             continue
         if size != "all" and m["playlist"] != size:  # the mode and ranked/casual filters
             continue
@@ -684,7 +699,7 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
         mine = m["teams"][m["my_team"]]
         other = m["teams"][1 - m["my_team"]] if len(m["teams"]) == 2 else None
         for p in mine["players"]:
-            pk = "me" if p is m["my"] else _pkey(p)
+            pk = "me" if m["my"] is not None and p is m["my"] else _pkey(p)
             perfs.append({
                 "key": pk, "label": (my_display(me, aliases) or p["name"]) if pk == "me" else (p.get("alias") or p["name"]),
                 "name": p["name"], "match_id": m["id"], "played_at": m["played_at"], "result": m["result"],
@@ -734,6 +749,12 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
             continue
         stat_records.append({"key": k, "label": next(c["label"] for c in cols if c["key"] == k),
                              "top": [entry(p, p["stats"][k]) for p in ranked_[:n_top]]})
+        if k == "score":  # the best score in a game that was still lost
+            lost = sorted((p for p in pool if p["result"] == "L" and (p["stats"].get("score") or 0) > 0),
+                          key=lambda p: (-p["stats"]["score"], p["played_at"]))
+            if lost:
+                stat_records.append({"key": "score_loss", "label": "Score in a loss", "title": "Most score in a loss",
+                                     "top": [entry(p, p["stats"]["score"]) for p in lost[:n_top]]})
 
     from . import replay_stats as RS
     rpool = [p for p in pool if p["rstats"]]
@@ -810,8 +831,10 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
                                  "played_at": best_end["played_at"], "result": best_end["result"],
                                  "playlist": best_end["playlist"]})
 
+    in_pool = {p["match_id"] for p in pool}
     return {
         "player": player,
+        "shared_games": sum(1 for m in matches if m.get("origin") == "shared" and m["id"] in in_pool),
         "range": [start, end] if start or end else None,  # lets the page check the filter was applied
         "players": pickable,
         "columns": cols,

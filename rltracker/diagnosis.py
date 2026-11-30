@@ -75,12 +75,14 @@ def model() -> dict:
     """Logistic regression fitted on every stored shot (all players, all games). Cached per data change."""
     if _XG and time.time() - _XG.get("checked", 0) < 2:  # checked a moment ago (one page load scores hundreds of shots)
         return _XG
-    sig = store.matches_signature()
+    from . import share
+    pool = share.pooling()
+    sig = (store.matches_signature(), pool)
     if _XG.get("sig") == sig:
         _XG["checked"] = time.time()
         return _XG
     X, y = [], []
-    for m in store.all_matches():
+    for m in store.all_matches(include_shared=pool):  # friends' shots too, when pooling is on
         for s in m.get("rshots") or []:
             f = _feat(s)
             if f:

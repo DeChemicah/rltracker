@@ -54,6 +54,78 @@ def load(size: str = "all", ranked: str = "all", include_unfinished: bool = Fals
     return out, me, cfg, aliases
 
 
+def pooling() -> bool:
+    from . import share
+    return share.pooling()
+
+
+# ---------------------------------------------------------------- your accounts (with a link to their live rank online)
+# RL Tracker never reads or stores MMR: replays don't hold it, and the game is never touched. Each account just gets a
+# link to its public profile on rocketleague.tracker.network, opened in your own browser.
+TRN = "https://rocketleague.tracker.network/rocket-league/profile/{}/{}/overview"
+_TRN_PLATFORM = {"steam": "steam", "epic": "epic", "ps4": "psn", "ps5": "psn", "xboxone": "xbl", "xbox": "xbl",
+                 "switch": "switch"}
+
+
+def rank_link(platform_id: str, name: str) -> str | None:
+    from urllib.parse import quote
+    plat, _, rest = (platform_id or "").partition(":")
+    site = _TRN_PLATFORM.get(plat.lower())
+    if not site:
+        return None
+    if site == "steam" and rest.isdigit():
+        return TRN.format("steam", rest)
+    if site == "steam" or not name:
+        return None
+    return TRN.format(site, quote(name, safe=""))
+
+
+def accounts() -> dict:
+    games, me, cfg, aliases = load(include_unfinished=True)
+    accts: dict[str, dict] = {}
+    for m in games:
+        for t in m["teams"]:
+            for p in t["players"]:
+                if p.get("key") != "me" or not p.get("platform_id"):
+                    continue
+                e = accts.setdefault(p["platform_id"], {"platform_id": p["platform_id"], "games": 0, "wins": 0,
+                                                        "losses": 0, "names": {}, "last": "", "first": "", "modes": {}})
+                nm = p.get("replay_name") or p["name"]
+                e["games"] += 1
+                e["names"][nm] = e["names"].get(nm, 0) + 1
+                e["wins"] += m["result"] == "W"
+                e["losses"] += m["result"] == "L"
+                e["modes"][m["playlist"]] = e["modes"].get(m["playlist"], 0) + 1
+                e["first"] = min(e["first"] or m["played_at"], m["played_at"])
+                if m["played_at"] >= e["last"]:
+                    e["last"], e["last_name"] = m["played_at"], nm
+    out = []
+    for e in accts.values():
+        plat = e["platform_id"].split(":")[0]
+        name = e.pop("last_name")  # the name it used most recently (what the profile is found by)
+        out.append({**e, "name": name, "platform": plat, "key": stats.ACCOUNT + e["platform_id"],
+                    "names": sorted(e["names"], key=lambda n: -e["names"][n]),
+                    "modes": sorted(e["modes"].items(), key=lambda kv: -kv[1]),
+                    "link": rank_link(e["platform_id"], name)})
+    out.sort(key=lambda e: e["last"], reverse=True)
+    return {"accounts": out}
+
+
+def shared_games(me: list[str], aliases: list) -> list[dict]:
+    """Friends' shared games (docs/SHARING_PLAN.md), enriched like yours, when pooling is on; else [].
+    Only for big-picture numbers and other players' histories: never your own stats."""
+    if not pooling():
+        return []
+    out = []
+    for m in store.all_matches(include_hidden=False, include_shared=True):
+        if m.get("origin") != "shared" or len(m["teams"]) != 2:
+            continue
+        stats.enrich(m, me)
+        stats.apply_aliases(m, aliases, me)
+        out.append(m)
+    return out
+
+
 def us(m):
     return m["teams"][m["my_team"]]
 
@@ -567,6 +639,8 @@ def dashboard(size="all", ranked="all", last=0, who="me", start="", end="", tag=
     games, me, cfg, aliases = load(size, ranked, who=who, start=start, end=end, tag=tag)
     if last:
         games = games[-last:]
+    modes = {m["playlist"] for m in games}
+    pool_extra = [m for m in shared_games(me, aliases) if m["playlist"] in modes]  # lobby comparisons only
     rows = [game_row(m) for m in games]
     n = len(rows)
 
@@ -690,7 +764,8 @@ def dashboard(size="all", ranked="all", last=0, who="me", start="", end="", tag=
     return {"fatigue": PT.fatigue(games), "situations": PT.situations(games), "goal_timing": PT.goal_timing(games),
             "games": n, "series": rows, "factors": factors, "time": time, "efficiency": efficiency, "replay": replay,
             "calendar": [{"date": d, **v} for d, v in sorted(calendar.items())], "rivals": rivals[:12],
-            "win_conditions": win_conditions(rg), "clutch": clutch(games), "percentiles": percentiles(games),
+            "win_conditions": win_conditions(rg), "clutch": clutch(games), "percentiles": percentiles(games, pool_extra),
+            "pool": {"on": pooling(), "games": len(pool_extra)},
             "difficulty": difficulty_summary(games), "consistency": consistency(games),
             "tags": tag_summary(games), "style": style_for(who)}
 
@@ -711,7 +786,7 @@ def difficulty_model() -> dict:
     _DIFF_CACHE["checked"] = now
     if _DIFF_CACHE.get("sig") == sig:
         return _DIFF_CACHE["model"]
-    ms = store.all_matches(include_hidden=False)
+    ms = store.all_matches(include_hidden=False)  # your games only: it feeds the grades on your reports
     items = [(stats.playlist_of(m), p["stats"]) for m in ms if not m.get("duplicate_of") for t in m["teams"] for p in t["players"]]
     base = {k: _avg([x.get(k) for _pl, x in items]) for k in TRACKED_STATS}
     by = defaultdict(list)
@@ -859,12 +934,14 @@ _STYLE_CACHE: dict = {}
 def style_profiles(min_games: int = 3) -> dict:
     """Every player seen in min_games+ games: their per-game average on each axis as a percentile
     of all single-game values by everyone in your games (0-100)."""
-    ms = store.all_matches(include_hidden=False)
-    sig = (len(ms), max((m["id"] for m in ms), default=0), sum(int(m.get("rstats_version") or 0) for m in ms))
+    pool_on = pooling()
+    ms = store.all_matches(include_hidden=False, include_shared=pool_on)
+    sig = (len(ms), max((m["id"] for m in ms), default=0), sum(int(m.get("rstats_version") or 0) for m in ms), pool_on)
     if _STYLE_CACHE.get("sig") == sig:
         return _STYLE_CACHE["out"]
     from . import replay_stats as RS
     games, me, cfg, aliases = load(include_unfinished=True)
+    games = games + shared_games(me, aliases)  # friends' games widen the pool and fill in their own profiles
     disp = stats.my_display(me, aliases)
 
     def val(p, src, k):
@@ -1083,7 +1160,7 @@ def clutch(games: list[dict]) -> dict:
 
 
 # ---------------------------------------------------------------- percentiles vs the lobby
-def percentiles(games: list[dict]) -> dict:
+def percentiles(games: list[dict], extra: list[dict] | None = None) -> dict:
     """Where the viewed player's per-game average sits among every single-game performance
     by the other players in the same games. pct = the real rank (0-100); good = how good that is
     (the same, or turned round for stats where lower is better)."""
@@ -1105,6 +1182,12 @@ def percentiles(games: list[dict]) -> dict:
                         x = get(p)
                         if x is not None:
                             other.append(x)
+        for m in extra or []:  # friends' games in the same modes: more lobbies to compare with
+            for t in m["teams"]:
+                for p in t["players"]:
+                    x = get(p)
+                    if x is not None:
+                        other.append(x)
         if len(mine) < 3 or len(other) < 10:
             continue
         avg = sum(mine) / len(mine)
@@ -1217,9 +1300,11 @@ def _ratio_total(rows: list[tuple[dict, dict]], key: str):
 def stat_table(size="all", ranked="all", last=0, who="me", start="", end="", tag="") -> dict:
     """Every stat: you, your average teammate, the lobby, your percentile, recent trend, best game, wins vs losses."""
     from . import replay_stats as RS
-    games, *_ = load(size, ranked, who=who, start=start, end=end, tag=tag)
+    games, me, _cfg, aliases = load(size, ranked, who=who, start=start, end=end, tag=tag)
     if last:
         games = games[-last:]
+    modes = {m["playlist"] for m in games}
+    extra = [m for m in shared_games(me, aliases) if m["playlist"] in modes]  # friends' lobbies, same modes
     rows = []
     for k, lab, grp, src in _stat_catalogue():
         low, neutral = k in RS.LOWER_BETTER, k in RS.NEUTRAL
@@ -1235,7 +1320,8 @@ def stat_table(size="all", ranked="all", last=0, who="me", start="", end="", tag
             lob_v = _ratio_total([(p, t) for m in games for t in m["teams"] for p in t["players"] if p is not m["my"]], k)
         else:
             you, mate_v, lob_v = _avg([v for _m, v in mine]), _avg(mates), _avg(lobby)
-        pool = sorted(v for v in lobby if v is not None)
+        pool = sorted(v for v in lobby + ([_stat_value(m, p, t, k, src) for m in extra for t in m["teams"] for p in t["players"]]
+                                         if src != "ratio" else []) if v is not None)
         pct = None
         if len(pool) >= 10 and you is not None:
             lo = sum(1 for v in pool if v < you)
@@ -1252,7 +1338,7 @@ def stat_table(size="all", ranked="all", last=0, who="me", start="", end="", tag
             "best": {"v": best_v, "id": best_m["id"], "t": best_m["played_at"], "result": best_m["result"]},
             "wins": _avg([v for m, v in mine if m["result"] == "W"]), "losses": _avg([v for m, v in mine if m["result"] == "L"]),
         })
-    return {"games": len(games), "rows": rows}
+    return {"games": len(games), "rows": rows, "pool": {"on": pooling(), "games": len(extra)}}
 
 
 def stat_detail(key: str, size="all", ranked="all", last=0, who="me", start="", end="", tag="") -> dict:
@@ -1525,6 +1611,8 @@ def teammate_impact(key: str, min_games: int = 2) -> dict | None:
 def profile(key: str) -> dict | None:
     games, me, cfg, aliases = load(include_unfinished=True)
     disp = stats.my_display(me, aliases)
+    if not stats.is_me_key(key):  # a friend's own games from the shared folder (games without you)
+        games = sorted(games + shared_games(me, aliases), key=lambda m: m["played_at"])
     apps = []
     for m in games:
         for ti, t in enumerate(m["teams"]):
@@ -1543,21 +1631,25 @@ def profile(key: str) -> dict | None:
     alias = None if stats.is_me_key(key) else p0.get("alias")
 
     def split(rel):
-        sel = [(m, ti, p) for m, ti, p in apps
-               if (rel == "with" and ti == m["my_team"]) or (rel == "against" and ti != m["my_team"])]
+        sel = [(m, ti, p) for m, ti, p in apps if m.get("origin") != "shared"
+               and ((rel == "with" and ti == m["my_team"]) or (rel == "against" and ti != m["my_team"]))]
         fin = [(m, ti, p) for m, ti, p in sel if m["result"] in ("W", "L")]
         w = sum(m["result"] == "W" for m, _, _ in fin)
         return sel, {"games": len(fin), "wins": w, "losses": len(fin) - w, "win_rate": _rate(w, len(fin))}
 
     with_, rec_with = split("with")
     against, rec_against = split("against")
+    alone = [(m, ti, p) for m, ti, p in apps if m.get("origin") == "shared"]
+    aw = sum(stats._result_for(m, ti) == "W" for m, ti, _p in alone)
+    al = sum(stats._result_for(m, ti) == "L" for m, ti, _p in alone)
+    rec_without = {"games": aw + al, "wins": aw, "losses": al, "win_rate": _rate(aw, aw + al)}
     allp = [p for _m, _ti, p in apps]
     averages = {k: _avg([p["stats"].get(k) for p in allp]) for k in TRACKED_STATS}
     bests = {}
     for k in TRACKED_STATS:
         ranked_ = sorted((x for x in apps if (x[2]["stats"].get(k) or 0) > 0), key=lambda x: -x[2]["stats"][k])[:3]
-        bests[k] = [{"value": p["stats"][k], "id": m["id"], "t": m["played_at"], "result": m["result"] if ti == m["my_team"] else
-                     {"W": "L", "L": "W"}.get(m["result"])} for m, ti, p in ranked_]
+        bests[k] = [{"value": p["stats"][k], "id": m["id"], "t": m["played_at"], "result": stats._result_for(m, ti)}
+                    for m, ti, p in ranked_]
     share = defaultdict(list)
     for m, ti, p in apps:
         team_ = m["teams"][ti]
@@ -1567,9 +1659,9 @@ def profile(key: str) -> dict | None:
                 share[k].append((p["stats"].get(k) or 0) / tot)
     recent = []
     for m, ti, p in reversed(apps[-15:]):
-        mine = ti == m["my_team"]
-        res = m["result"] if mine else {"W": "L", "L": "W"}.get(m["result"])
-        recent.append({"id": m["id"], "t": m["played_at"], "rel": "with you" if mine else "against you",
+        res = stats._result_for(m, ti)
+        rel = "without you" if m.get("origin") == "shared" else "with you" if ti == m["my_team"] else "against you"
+        recent.append({"id": m["id"], "t": m["played_at"], "rel": rel,
                        "result": res, "playlist": m["playlist"], "stats": {k: p["stats"].get(k) for k in TRACKED_STATS},
                        "for": m["teams"][ti].get("score"), "against": m["teams"][1 - ti].get("score")})
     mvps = sum(m.get("mvp") == p["name"] for m, ti, p in apps)
@@ -1584,7 +1676,7 @@ def profile(key: str) -> dict | None:
     return {
         "key": key, "label": label, "alias": alias, "is_me": stats.is_me_key(key),
         "names": sorted(names, key=lambda n: -names[n]),
-        "games": len(apps), "with": rec_with, "against": rec_against, "mvps": mvps,
+        "games": len(apps), "with": rec_with, "against": rec_against, "without": rec_without, "mvps": mvps,
         "averages": averages, "bests": bests,
         "share": {k: round(100 * sum(v) / len(v), 1) for k, v in share.items() if v},
         "recent": recent,
@@ -1607,6 +1699,8 @@ def compare_players(a: str, b: str, last: int = 0, frm: str = "", to: str = "",
     ms = store.all_matches()
     me = stats.detect_me([m for m in ms if not m["hidden"]], cfg)
     stats.mark_duplicates(ms)
+    if pooling():  # friends' shared games count for them (never for you); duplicates are already merged by MatchGUID
+        ms = ms + [m for m in store.all_matches(include_shared=True) if m.get("origin") == "shared"]
     aliases = cfg.get("aliases") or []
     disp = stats.my_display(me, aliases)
     pool = []
@@ -1630,7 +1724,7 @@ def compare_players(a: str, b: str, last: int = 0, frm: str = "", to: str = "",
         for m in pool:
             for ti, t in enumerate(m["teams"]):
                 for p in t["players"]:
-                    if stats.key_matches(p, key):
+                    if stats.key_matches(p, key) and not (m.get("origin") == "shared" and stats.is_me_key(key)):
                         res = stats._result_for(m, ti)
                         if res in ("W", "L"):
                             out.append((m, ti, p, res))

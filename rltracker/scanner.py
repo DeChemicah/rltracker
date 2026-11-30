@@ -22,6 +22,13 @@ class Scanner:
 
     def _loop(self):
         while True:
+            sp = store.space()
+            self.state["capped"] = sp["capped"]
+            if sp["capped"]:  # storage cap reached: no imports or backups until there's room (nothing is deleted)
+                self.state.update(running=False, last_scan=time.time())
+                self._wake.wait(30)
+                self._wake.clear()
+                continue
             try:
                 store.backup()
                 self.state["running"] = True
@@ -29,6 +36,11 @@ class Scanner:
                 self.state["replays"] = rep
                 if rep.get("read"):
                     self.state["last_new"] = time.time()
+            except Exception:
+                traceback.print_exc()
+            try:
+                from . import share
+                self.state["shared_in"] = share.receive_scan()  # friends' games from the shared folder, if on
             except Exception:
                 traceback.print_exc()
             finally:

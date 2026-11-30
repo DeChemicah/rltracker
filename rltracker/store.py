@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 
 from .tracked import TRACKED_STATS, keep_tracked, REPLAY_ONLY
 
@@ -56,6 +57,13 @@ def init():
             c.execute("ALTER TABLE matches ADD COLUMN deleted_at TEXT")  # legacy column, kept for old databases
         if "freed_bytes" not in cols:
             c.execute("ALTER TABLE matches ADD COLUMN freed_bytes INTEGER")
+        # sharing (docs/SHARING_PLAN.md): the replay's MatchGUID is the same in every player's replay of one
+        # match, so it spots the same game from several people; origin is "own" (your games) or "shared"
+        if "match_guid" not in cols:
+            c.execute("ALTER TABLE matches ADD COLUMN match_guid TEXT")
+        if "origin" not in cols:
+            c.execute("ALTER TABLE matches ADD COLUMN origin TEXT NOT NULL DEFAULT 'own'")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_matches_guid ON matches(match_guid)")
 
 
 # ---------------------------------------------------------------- size
@@ -67,6 +75,52 @@ def storage_stats() -> dict:
 
 
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+
+# ---------------------------------------------------------------- disk space limits
+# A warning when the data (database, track files, backups) passes storage_warn_gb, and a cap on the whole
+# project folder (app, Python, data) at storage_cap_gb: at the cap, new imports and backups pause.
+# Nothing is ever deleted to make room.
+WARN_GB, CAP_GB = 20, 50
+_space: dict = {}
+
+
+def _tree_bytes(path: str, skip: str | None = None) -> int:
+    total = 0
+    for dp, dn, fn in os.walk(path):
+        if skip:
+            dn[:] = [d for d in dn if os.path.normcase(os.path.join(dp, d)) != skip]
+        for f in fn:
+            try:
+                total += os.lstat(os.path.join(dp, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def space_limits() -> tuple[float, float]:
+    cfg = load_config()
+    warn = float(cfg.get("storage_warn_gb") or WARN_GB)
+    cap = float(cfg.get("storage_cap_gb") or CAP_GB)
+    return warn, max(cap, warn)
+
+
+def space(force: bool = False) -> dict:
+    """Disk use, measured at most once a minute (every 10 s close to the cap)."""
+    now = time.monotonic()
+    warn, cap = space_limits()
+    v = _space.get("v")
+    if v and not force and v["warn_gb"] == warn and v["cap_gb"] == cap:
+        ttl = 10 if v["project_bytes"] >= 0.97 * cap * 1e9 else 60
+        if now - _space["at"] < ttl:
+            return v
+    data = _tree_bytes(DATA_DIR)
+    root, dd = os.path.normcase(os.path.realpath(ROOT)), os.path.normcase(os.path.realpath(DATA_DIR))
+    inside = dd == root or dd.startswith(root + os.sep)
+    project = _tree_bytes(ROOT, skip=None) + (0 if inside else data)  # the data folder counts once, wherever it is
+    v = {"data_bytes": data, "project_bytes": project, "warn_gb": warn, "cap_gb": cap,
+         "warn": data >= warn * 1e9, "capped": project >= cap * 1e9}
+    _space.update(v=v, at=now)
+    return v
 
 
 def backup(keep: int = 14):
@@ -180,17 +234,21 @@ def short_match_ids(c) -> set[int]:
     return {r["match_id"] for r in rows if r["s"] is not None and r["s"] <= MIN_GAME_S}
 
 
-def all_matches(include_hidden=True) -> list[dict]:
+def all_matches(include_hidden=True, include_shared=False) -> list[dict]:
+    """Your games. Friends' shared games (origin "shared", docs/SHARING_PLAN.md) only with include_shared,
+    so every page that's about you stays about you."""
     with conn() as c:
         short = short_match_ids(c)
-        q = "SELECT * FROM matches" + ("" if include_hidden else " WHERE hidden=0") + " ORDER BY played_at"
+        where = [w for w, on in (("hidden=0", not include_hidden), ("origin='own'", not include_shared)) if on]
+        q = "SELECT * FROM matches" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY played_at"
         notes = _notes(c)
         out = []
         for r in c.execute(q):
             if r["id"] in short:
                 continue
             d = _strip_ignored(json.loads(r["data"]))
-            d.update(id=r["id"], edited=bool(r["edited"]), hidden=bool(r["hidden"]), deleted_at=r["deleted_at"])
+            d.update(id=r["id"], edited=bool(r["edited"]), hidden=bool(r["hidden"]), deleted_at=r["deleted_at"],
+                     match_guid=r["match_guid"], origin=r["origin"])
             d.update(notes.get(r["id"], {"note": "", "tags": []}))
             out.append(d)
         return out
@@ -252,7 +310,8 @@ def get_match(mid: int) -> dict | None:
         if not r:
             return None
         d = _strip_ignored(json.loads(r["data"]))
-        d.update(id=r["id"], edited=bool(r["edited"]), hidden=bool(r["hidden"]), deleted_at=r["deleted_at"])
+        d.update(id=r["id"], edited=bool(r["edited"]), hidden=bool(r["hidden"]), deleted_at=r["deleted_at"],
+                 match_guid=r["match_guid"], origin=r["origin"])
         d.update(_notes(c, mid).get(mid, {"note": "", "tags": []}))
         return d
 
