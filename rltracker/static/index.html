@@ -119,6 +119,9 @@ function softRender(){
 }
 function who(p){ const k = p.key; return p.alias ? `<b>${P(k, p.alias)}</b> <span class="hint">${esc(p.name)}</span>` : P(k, p.name); }
 function resultBadge(r){ return `<span class="res ${r||'n'}">${r||'–'}</span>`; }
+// the game mode as a small coloured tag (1v1 / 2v2 / 3v3 / 4v4 each their own colour)
+function modeTag(pl){ if (!pl) return ''; const c = {'1v1':'m1','2v2':'m2','3v3':'m3','4v4':'m4'}[pl] || 'mx';
+  return `<span class="mtag ${c}" title="Game mode: ${esc(pl)}">${esc(pl)}</span>`; }
 function scoreLine(row){
   if (!row.score_line || row.score_line.length<2) return '';
   let idx = [0,1];
@@ -242,6 +245,24 @@ const T = { lineup:'', size:'all', ranked:'all' };
 // Player colours come from the active theme (--c1..--c5) plus a few extras.
 const PCOL = new Proxy([], { get:(t,k)=> k==='length' ? 8 : [...themePalette(),'#ff9f5a','#7aa2ff','#f0f0f0'][k] });
 const num = (v, d=2) => v==null ? '–' : String(parseFloat((+v).toFixed(d)));
+// ---- per game / totals: one switch for every page (remembered on this PC). Totals only apply to counts
+// (score, goals, pads, demos…); rates, percentages, speeds and distances to the ball stay per game.
+const AGG = { v: (()=>{ try { return localStorage.getItem('rltracker.agg') || 'avg'; } catch(e){ return 'avg'; } })() };
+const isTot = () => AGG.v === 'total';
+const COUNT_STATS = new Set(['score','goals','assists','saves','shots','demos','ball_hits','mvps']);
+const isCount = k => COUNT_STATS.has(k) || !!(typeof RSM !== 'undefined' && RSM.sum && RSM.sum.has(k) && !k.startsWith('pct_'));
+// total: the exact one from the server when given, else avg × the games behind it
+const aggv = (k, avg, games, total) => !(isTot() && isCount(k)) || avg==null ? avg : total!=null ? total : games ? avg*games : avg;
+const aggD = (k, d) => isTot() && isCount(k) ? (k==='distance_km' ? 1 : 0) : d;                       // decimals
+const aggW = () => isTot() ? 'total' : 'per game';
+function aggToggle(){ return `<span class="chips aggt" title="Per-game averages or totals (switches every page)">${[['avg','Per game'],['total','Totals']].map(([v,t])=>`<button data-agg="${v}" class="${AGG.v===v?'on':''}">${t}</button>`).join('')}</span>`; }
+let lastPlayer = null;
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-agg]'); if (!b) return;
+  e.stopPropagation(); if (AGG.v === b.dataset.agg) return;
+  AGG.v = b.dataset.agg; try { localStorage.setItem('rltracker.agg', AGG.v); } catch(err){}
+  if (b.closest('#mbox') && lastPlayer) openPlayer(lastPlayer); else softRender();
+}, true);
 const sign = (v, d=2) => v==null ? '–' : `<span class="${v>0?'up':v<0?'down':''}">${v>0?'+':''}${num(v,d)}</span>`;
 
 async function renderTeam(){
@@ -262,55 +283,48 @@ async function renderTeam(){
   const byKey = (arr, k) => arr.find(r=>r.key===k) || {};
   const d = k => k==='score' ? 0 : k==='ball_hits' ? 1 : 2;
 
+  const tot = isTot();
   const tiles = `<div class="card tile"><div class="label">Record</div><div class="val">${t.wins}–${t.losses}</div><div class="sub">${t.win_rate}% · ${t.games} games</div></div>` +
-    t.overall.map(r=>`<div class="card tile"><div class="label">${esc(lab(r.key))} per game</div>
+    t.overall.map(r=>`<div class="card tile"><div class="label">${esc(lab(r.key))} ${aggW()}</div>
       <div class="trio">
-        <div><small>Us</small><b>${num(r.us, d(r.key))}</b></div>
-        <div><small>Them</small><b>${num(r.them, d(r.key))}</b></div>
-        <div><small>+/-</small><b>${sign(r.diff, d(r.key))}</b></div>
+        <div><small>Us</small><b>${tot ? num(r.us_total, 0) : num(r.us, d(r.key))}</b></div>
+        <div><small>Them</small><b>${tot ? num(r.them_total, 0) : num(r.them, d(r.key))}</b></div>
+        <div><small>+/-</small><b>${tot ? sign(r.diff_total, 0) : sign(r.diff, d(r.key))}</b></div>
       </div>
-      <div class="sub">more than them in ${r.won_pct ?? '–'}% of games</div></div>`).join('');
-  const totalTiles = `<div class="card tile"><div class="label">Games</div><div class="val">${t.games}</div><div class="sub">${t.wins} wins · ${t.losses} losses</div></div>` +
-    t.overall.map(r=>`<div class="card tile"><div class="label">${esc(lab(r.key))} total</div>
-      <div class="trio">
-        <div><small>Us</small><b>${num(r.us_total, 0)}</b></div>
-        <div><small>Them</small><b>${num(r.them_total, 0)}</b></div>
-        <div><small>+/-</small><b>${sign(r.diff_total, 0)}</b></div>
-      </div>
-      <div class="sub">across all ${t.games} games</div></div>`).join('');
+      <div class="sub">${tot ? `across all ${t.games} games` : `more than them in ${r.won_pct ?? '–'}% of games`}</div></div>`).join('');
 
   const scale = Math.max(...t.overall.map(r=>Math.abs(r.diff||0)/Math.max(Math.abs(r.them||0),1e-9)), 0.01);
   const vsRows = t.overall.map(r=>{
     const rel = r.diff==null ? 0 : r.diff/Math.max(Math.abs(r.them||0),1e-9);
     const w = Math.min(50, Math.abs(rel)*50/scale);
-    const wi = byKey(t.in_wins, r.key).diff, lo = byKey(t.in_losses, r.key).diff;
-    return `<tr><td class="l">${esc(lab(r.key))}</td><td>${num(r.us,1)}</td><td>${num(r.them,1)}</td><td><b>${sign(r.diff,1)}</b></td>
+    let wi = byKey(t.in_wins, r.key).diff, lo = byKey(t.in_losses, r.key).diff;
+    if (tot){ wi = wi==null ? null : wi*t.wins; lo = lo==null ? null : lo*t.losses; }
+    const dd = tot ? 0 : 1;
+    return `<tr><td class="l">${esc(lab(r.key))}</td><td>${num(tot ? r.us_total : r.us,dd)}</td><td>${num(tot ? r.them_total : r.them,dd)}</td><td><b>${sign(tot ? r.diff_total : r.diff,dd)}</b></td>
       <td style="width:28%"><div class="div"><s></s><i class="${rel>=0?'pos':'neg'}" style="${rel>=0?`left:50%;width:${w}%`:`right:50%;width:${w}%`}"></i></div></td>
-      <td>${t.wins?sign(wi,1):'–'}</td><td>${t.losses?sign(lo,1):'–'}</td></tr>`;
+      <td>${t.wins?sign(wi,dd):'–'}</td><td>${t.losses?sign(lo,dd):'–'}</td></tr>`;
   }).join('');
 
   const gameRows = t.per_game.map(g=>`<tr class="click" data-id="${g.id}"><td class="l">${fmtDate(g.played_at)}</td><td>${resultBadge(g.result)}</td>
       ${keys.map(k=>`<td><div class="hint">${g.us[k] ?? '–'}–${g.them[k] ?? '–'}</div><div><b>${sign(g.diff[k],0)}</b></div></td>`).join('')}</tr>`).join('');
-  const avgRow = `<tr><td class="l"><b>Average</b></td><td></td>${keys.map(k=>`<td><b>${sign(byKey(t.overall,k).diff,1)}</b></td>`).join('')}</tr>`;
+  const avgRow = `<tr><td class="l"><b>${tot ? 'Total' : 'Average'}</b></td><td></td>${keys.map(k=>`<td><b>${tot ? sign(byKey(t.overall,k).diff_total,0) : sign(byKey(t.overall,k).diff,1)}</b></td>`).join('')}</tr>`;
 
   const pc = i => PCOL[i % PCOL.length];
   const pname = (p,i) => `<span class="pdot" style="background:${pc(i)}"></span>${P(p.key, p.label)}${p.is_me?' <span class="youtag">YOU</span>':''}`;
   const playerRows = t.players.map((p,i)=>`<tr><td class="nm">${pname(p,i)}</td><td>${p.games}</td><td>${p.mvps}</td>
-      ${keys.map(k=>`<td>${num(p.avg[k],1)}<span class="hint small"> · ${p.share[k]!=null?Math.round(p.share[k])+'%':'–'}</span></td>`).join('')}</tr>`).join('');
+      ${keys.map(k=>`<td>${num(aggv(k, p.avg[k], p.games, (p.totals||{})[k]), aggD(k, 1))}<span class="hint small"> · ${p.share[k]!=null?Math.round(p.share[k])+'%':'–'}</span></td>`).join('')}</tr>`).join('');
   const insights = teamInsights(t, lab);
 
   v.innerHTML = filters + `
-    <h3 class="sect">Per game</h3>
+    <div class="row" style="align-items:center;gap:12px"><h3 class="sect" style="margin-right:auto">Our team vs them · ${tot ? 'totals' : 'per game'}</h3>${aggToggle()}</div>
     <div class="grid tiles team-tiles">${tiles}</div>
-    <h3 class="sect">Totals</h3>
-    <div class="grid tiles team-tiles">${totalTiles}</div>
     ${insights ? `<div class="card" style="margin-top:14px"><h3>Tendencies</h3><ul class="ins">${insights}</ul></div>`:''}
-    <div class="card" style="margin-top:14px"><h3>Our team vs the opponent team — per game</h3>
+    <div class="card" style="margin-top:14px"><div class="row" style="align-items:center"><h3 style="margin-right:auto">Our team vs the opponent team — ${aggW()}</h3>${aggToggle()}</div>
       <table><tr><th>Stat</th><th>Us</th><th>Them</th><th>+/-</th><th></th><th>+/- in wins</th><th>+/- in losses</th></tr>${vsRows}</table>
       <div class="hint" style="margin-top:8px">+/- = our team's total minus the opposing team's total. Goals use the final score.</div></div>
     <div class="card" style="margin-top:14px"><h3>Game by game — us–them and +/-</h3>
       <div style="overflow-x:auto"><table><tr><th>Date</th><th>Result</th>${keys.map(k=>`<th>${esc(lab(k))}</th>`).join('')}</tr>${gameRows}${avgRow}</table></div></div>
-    <div class="card" style="margin-top:14px"><h3>Our players — average per game · share of team total</h3>
+    <div class="card" style="margin-top:14px"><div class="row" style="align-items:center"><h3 style="margin-right:auto">Our players — ${tot ? 'totals' : 'average per game'} · share of team total</h3>${aggToggle()}</div>
       <div style="overflow-x:auto"><table><tr><th>Player</th><th>GP</th><th>MVP</th>${keys.map(k=>`<th>${esc(lab(k))}</th>`).join('')}</tr>${playerRows}</table></div></div>`;
   await rsMeta();
   v.insertAdjacentHTML('beforeend', teamReplayHtml(t.replay) + '<div id="teamExtra"></div>');
@@ -327,10 +341,11 @@ function teamReplayHtml(r){
       return `<tr><td class="l">${esc(l)}</td><td>${rsFmt(k,o.us)}</td><td>${rsFmt(k,o.them)}</td><td><b>${rsSign(k,o.diff)}</b></td>
         <td>${o.won_pct}% <span class="hint">of games</span></td><td>${w?rsSign(k,w.diff):'–'}</td><td>${lo?rsSign(k,lo.diff):'–'}</td></tr>`; }).join('')}</table>`);
   const pl = rsTabs('teamp', items => `<table><tr><th>Player</th><th>GP</th>${items.map(([,l])=>`<th>${esc(l)}</th>`).join('')}</tr>
-    ${r.players.map(p=>`<tr><td class="nm">${P(p.key, p.label)}${p.is_me?' <span class="youtag">YOU</span>':''}</td><td>${p.games}</td>${items.map(([k])=>`<td>${rsFmt(k,p.avg[k])}</td>`).join('')}</tr>`).join('')}</table>`);
+    ${r.players.map(p=>`<tr><td class="nm">${P(p.key, p.label)}${p.is_me?' <span class="youtag">YOU</span>':''}</td><td>${p.games}</td>${items.map(([k])=>`<td>${aggFmt(k, p.avg[k], p.games, (p.totals||{})[k])}</td>`).join('')}</tr>`).join('')}</table>`);
   return head + `<div class="card"><h3>Our team vs the opponent team — per player, from replays</h3>${vs}
       <div class="hint" style="margin-top:8px">${r.games} game${r.games>1?'s':''} with replay data for everyone. Each side is the average per player, so 2v2 and 3v3 compare fairly. Green = good for us.</div></div>
-    <div class="card" style="margin-top:14px"><h3>Our players — average per game, from replays</h3>${pl}</div>
+    <div class="card" style="margin-top:14px"><div class="row" style="align-items:center"><h3 style="margin-right:auto">Our players — ${isTot() ? 'totals' : 'average per game'}, from replays</h3>${aggToggle()}</div>${pl}
+      ${isTot() ? '<div class="hint" style="margin-top:8px">Totals for counts (pads, jumps, demos, clears…); rates, percentages and speeds stay per game.</div>' : ''}</div>
     ${r.rotation && r.rotation.games ? `<div style="margin-top:14px">
       <div class="card"><h3>Team play — us vs them</h3>${rotationTable(k=>{ const o=r.rotation.overall[k], w=r.rotation.in_wins[k], l=r.rotation.in_losses[k];
           return [rsFmt(k,o.us), rsFmt(k,o.them), `<b>${rsSign(k,o.diff)}</b>`, rsSign(k,w.diff), rsSign(k,l.diff)]; }, ['Us','Them','+/-','+/- in wins','+/- in losses'])}</div>
@@ -437,7 +452,7 @@ async function renderRecords(){
 
   const sel = `<div class="chips" id="rpick"><button data-v="universal" class="${uni?'on':''}">🏆 Universal</button>
     ${r.players.map(p=>`<button data-v="${esc(p.key)}" class="${R.player===p.key?'on':''}">${esc(p.label)}${p.key==='me'?' (you)':''}</button>`).join('')}</div>`;
-  const when = e => `<span class="hint">${fmtDate(e.played_at)} · ${e.playlist}</span> ${resultBadge(e.result)}`;
+  const when = e => `<span class="hint">${fmtDate(e.played_at)}</span> ${modeTag(e.playlist)} ${resultBadge(e.result)}`;
   const who = e => uni ? `<b>${esc(e.label)}</b> ` : '';
 
   const recCard = (s, title, fmt=v=>v) => {
@@ -446,7 +461,7 @@ async function renderRecords(){
       <div class="label">${title}</div>
       <div class="rec-top click" data-id="${first.match_id}"><div class="val">${fmt(first.value)}</div>
         <div>${uni?`<div class="rec-who">${P(first.key, first.label)}</div>`:''}${when(first)}</div></div>
-      ${rest.length?`<ol class="rec-list" start="2">${rest.map(e=>`<li class="click" data-id="${e.match_id}"><div class="rl"><b class="rv">${fmt(e.value)}</b>${uni?`<span class="rn">${P(e.key, e.label)}</span>`:''}<span class="hint rd">${fmtDate(e.played_at)}</span>${resultBadge(e.result)}</div></li>`).join('')}</ol>`:''}
+      ${rest.length?`<ol class="rec-list" start="2">${rest.map(e=>`<li class="click" data-id="${e.match_id}"><div class="rl"><b class="rv">${fmt(e.value)}</b><span class="rn">${uni ? P(e.key, e.label) : ''}</span><span class="hint rd">${fmtDate(e.played_at)}</span>${modeTag(e.playlist)}${resultBadge(e.result)}</div></li>`).join('')}</ol>`:''}
     </div>`;
   };
   const statCards = r.stat_records.map(s=>recCard(s, s.title ? esc(s.title) : `Most ${esc(s.label.toLowerCase())} in a game`)).join('');
@@ -457,7 +472,7 @@ async function renderRecords(){
 
   const small = (title, val, e) => `<div class="card tile ${e&&e.match_id?'click':''}" ${e&&e.match_id?`data-id="${e.match_id}"`:''}>
     <div class="label">${esc(title)}</div><div class="val">${val}</div>
-    <div class="sub">${e && e.played_at ? `${uni&&e.label?esc(e.label)+' · ':''}${fmtDate(e.played_at)}${e.playlist?' · '+e.playlist:''}` : ''}</div></div>`;
+    <div class="sub">${e && e.played_at ? `${uni&&e.label?esc(e.label)+' · ':''}${fmtDate(e.played_at)} ${modeTag(e.playlist)}` : ''}</div></div>`;
 
   let top = '';
   if (!uni && r.career){
@@ -474,11 +489,11 @@ async function renderRecords(){
   const cats = ['Most combined','Most for','Most against','Fewest for','Fewest against','Best +/-','Worst +/-'];
   const cell = (e, cat) => !e ? '<td>–</td>' : `<td class="gr click" data-id="${e.match_id}" title="Open this game">
       <div class="gv">${cat.includes('+/-') ? sign(e.value,0) : e.value}</div>
-      <div class="hint">${e.for ?? '?'}–${e.against ?? '?'} ${e.result?`<span class="${e.result==='W'?'up':'down'}">${e.result}</span>`:''} · ${fmtDate(e.played_at).split(' ').slice(0,2).join(' ')}</div></td>`;
+      <div class="hint">${e.for ?? '?'}–${e.against ?? '?'} ${e.result?`<span class="${e.result==='W'?'up':'down'}">${e.result}</span>`:''} · ${fmtDate(e.played_at).split(' ').slice(0,2).join(' ')} ${modeTag(e.playlist)}</div></td>`;
   const games = r.game_records.length ? `<h3 class="sect">Game records</h3>
     <div class="card"><div style="overflow-x:auto"><table class="grtable"><tr><th>Stat</th>${cats.map(c=>`<th>${c}</th>`).join('')}</tr>
       ${r.game_records.map(g=>`<tr><td class="l"><b>${esc(g.key==='score'?'Points (score)':g.label)}</b></td>${cats.map(c=>cell(g.records[c], c)).join('')}</tr>`).join('')}
-    </table></div><div class="hint" style="margin-top:8px">For = our team, against = the other team, combined = both. Goals use the final score. Shown under each value: the final score, the result and the date.</div></div>` : '';
+    </table></div><div class="hint" style="margin-top:8px">For = our team, against = the other team, combined = both. Goals use the final score. Shown under each value: the final score, the result, the date and the game mode.</div></div>` : '';
 
   $('#view').innerHTML = `<div class="filters" style="flex-wrap:wrap">${sel}</div>
     <div class="hint" style="margin-bottom:6px">${S ? `<b style="color:var(--text)">${state.tf==='session' ? 'One session' : 'Date range'}: ${S.start ? fmtDay(S.start) : '…'} – ${S.end ? fmtDay(S.end) : '…'}</b> · ` : ''}${uni ? `Best single-game performances by anyone on your team — you and every teammate — across ${r.games} games${r.shared_games ? `, including ${r.shared_games} friends' games without you (their team counts there)` : ''}.` : `${esc(r.players.find(p=>p.key===R.player)?.label || '')}'s records across ${r.games} games with you.`} Click any record to open that match.</div>
@@ -1690,6 +1705,7 @@ function roleTriangle(players, pc){
 async function openPlayer(key){
   await rsMeta();
   let p; try { p = await api(`/api/player?key=${encodeURIComponent(key)}`); } catch(e){ toast('No games for that player'); return; }
+  lastPlayer = key;
   const box = $('#mbox');
   const rec = (r, lab) => r.games ? `<div class="card tile"><div class="label">${lab}</div><div class="val">${r.wins}–${r.losses}</div><div class="sub">${pct(r.win_rate)} win rate</div></div>` : '';
   const best = STATS.map(k=>{ const b = p.bests[k][0]; return b ? `<div class="card tile click" data-id="${b.id}"><div class="label">Best ${STAT_LABEL[k].toLowerCase()}</div><div class="val">${b.value}</div><div class="sub">${fmtDate(b.t)} ${resultBadge(b.result)}</div></div>` : ''; }).join('');
@@ -1699,8 +1715,9 @@ async function openPlayer(key){
     <div class="grid tiles" style="margin-top:16px">
       <div class="card tile"><div class="label">Games</div><div class="val">${p.games}</div><div class="sub">${p.mvps} MVPs</div></div>
       ${rec(p.with, p.is_me ? 'Your record' : 'With you')}${p.is_me ? '' : rec(p.against, 'Against you')}${!p.is_me && p.without && p.without.games ? rec(p.without, "Without you (friends' games)") : ''}
-      ${STATS.map(k=>`<div class="card tile"><div class="label">${STAT_LABEL[k]} / game</div><div class="val">${num(p.averages[k], k==='score'?0:2)}</div><div class="sub">${p.share[k]!=null?`${Math.round(p.share[k])}% of team`:''}</div></div>`).join('')}
+      ${STATS.map(k=>`<div class="card tile"><div class="label">${STAT_LABEL[k]}${isTot() ? ' total' : ' / game'}</div><div class="val">${num(aggv(k, p.averages[k], p.games, (p.totals||{})[k]), isTot() ? 0 : k==='score'?0:2)}</div><div class="sub">${[isTot() ? `${num(p.averages[k], k==='score'?0:2)} per game` : '', p.share[k]!=null?`${Math.round(p.share[k])}% of team`:''].filter(Boolean).join(' · ')}</div></div>`).join('')}
     </div>
+    <div class="row" style="margin-top:8px;justify-content:flex-end">${aggToggle()}</div>
     ${p.style ? `<h3 class="sect">Play style</h3>${styleCardHtml(p.style, p.is_me ? 'Your radar' : `${esc(p.label)}'s radar`, p.is_me ? 'You' : esc(p.label))}` : ''}
     ${p.rstats_games ? `<h3 class="sect">From replays · ${p.rstats_games} game${p.rstats_games>1?'s':''}</h3>
       ${p.rstats_labels.groups.map(([g, items])=>`<div class="tile label" style="margin:10px 0 6px">${esc(g)}</div>
@@ -1827,10 +1844,11 @@ async function renderComparePlayers(){
   const head = headFor(P), cols = P.length + (three ? 1 : 2);
   const sub = t => `<tr class="sub"><td colspan="${cols}">${t}</td></tr>`;
   const RSK = ['bpm','avg_boost','pct_zero','stolen','avg_speed','pct_supersonic','pct_high_air','aerial_touches','pct_possession','avg_shot_speed','clears','centres','pct_def_third','pct_behind_ball','pct_last_back','avg_dist_ball','whiffs','air_whiffs','pct_whiff'];
-  const rsRow = k => { const vals = P.map(S=>S.replay[k]);
+  const rsRow = k => { const vals = P.map(S=>aggv(k, S.replay[k], S.replay_games, (S.replay_totals||{})[k]));
     const better = RSM.neutral.has(k) ? 'none' : RSM.lower.has(k) ? 'low' : 'high';
     const diffTxt = ([a,b]) => rsSign(k, a!=null&&b!=null ? +(a-b).toFixed(2) : null);
-    return `<tr><td class="l">${esc(RSM.label[k]||k)}</td>${cells(vals, better, v=>rsFmt(k,v), diffTxt)}</tr>`; };
+    const fmt = v => isTot() && isCount(k) ? num(v, k==='distance_km' ? 1 : 0) : rsFmt(k,v);
+    return `<tr><td class="l">${esc(RSM.label[k]||k)}</td>${cells(vals, better, fmt, diffTxt)}</tr>`; };
   const h = r.h2h, T = h.together, X = h.against, T3 = h.trio;
   const span = S => S.games ? `${fmtDay(S.first)} – ${fmtDay(S.last)}` : 'no finished games';
   const tile = (S, i) => `<div class="card tile"><div class="label" style="color:${CP_COLORS[i]}">${nm(S)}</div><div class="val">${S.wins}–${S.losses}</div>
@@ -1850,12 +1868,12 @@ async function renderComparePlayers(){
     ${styleCard}
     <div class="card" style="margin-top:14px"><table class="cmpt">${head}
       ${row('Win %', P.map(S=>S.win_rate), 0, 'high', pctF)}${row('MVPs', P.map(S=>S.mvps), 0)}
-      ${sub('Per game')}${r.stats.map(k=>row(STAT_LABEL[k]||k, P.map(S=>S.avg[k]), dec(k))).join('')}
+      ${sub(`${isTot() ? 'Totals' : 'Per game'} ${aggToggle()}`)}${r.stats.map(k=>row(STAT_LABEL[k]||k, P.map(S=>aggv(k, S.avg[k], S.games, (S.totals||{})[k])), aggD(k, dec(k)))).join('')}
       ${row('Shooting %', P.map(S=>S.shooting), 0, 'high', pctF)}${row('Goal participation', P.map(S=>S.goal_part), 0, 'high', pctF)}
       ${sub('Share of their team’s total')}${['score','goals','assists','ball_hits','saves','shots','demos'].map(k=>row(STAT_LABEL[k]||k, P.map(S=>S.share[k]), 0, 'high', pctF)).join('')}
-      ${sub('Their team vs the other team, per game')}${r.stats.map(k=>row(STAT_LABEL[k]||k, P.map(S=>S.team_diff[k]), dec(k))).join('')}
+      ${sub(`Their team vs the other team, ${aggW()}`)}${r.stats.map(k=>row(STAT_LABEL[k]||k, P.map(S=>aggv(k, S.team_diff[k], S.games)), aggD(k, dec(k)))).join('')}
       ${sub('Best single game')}${r.stats.map(k=>row(STAT_LABEL[k]||k, P.map(S=>S.best[k]), 0)).join('')}
-      ${sub(`From replays, per game · ${P.map(S=>S.replay_games).join(' / ')} games`)}${P.some(S=>S.replay_games) ? RSK.map(rsRow).join('') : `<tr><td colspan="${cols}" class="hint">${RS_EMPTY}</td></tr>`}
+      ${sub(`From replays, ${aggW()} · ${P.map(S=>S.replay_games).join(' / ')} games`)}${P.some(S=>S.replay_games) ? RSK.map(rsRow).join('') : `<tr><td colspan="${cols}" class="hint">${RS_EMPTY}</td></tr>`}
     </table><div class="hint" style="margin-top:8px">Green = the best number. Each player is counted from their own side: their team, their result.</div></div>
     <h3 class="sect">Head to head${three ? ` · ${nm(A)} and ${nm(B)}` : ''}</h3>
     <div class="grid two" style="margin-top:0">
@@ -1897,11 +1915,12 @@ const RSM = { groups:null, label:{}, lower:new Set(), neutral:new Set() };
 async function rsMeta(){
   if (RSM.groups) return RSM;
   const m = await api('/api/replay_meta');
-  RSM.groups = m.groups; RSM.rotation = m.rotation; RSM.lower = new Set(m.lower_better); RSM.neutral = new Set(m.neutral);
+  RSM.groups = m.groups; RSM.rotation = m.rotation; RSM.lower = new Set(m.lower_better); RSM.neutral = new Set(m.neutral); RSM.sum = new Set(m.team_sum || []);
   m.rotation.forEach(([k,l])=>RSM.label[k]=l);
   m.groups.forEach(([,items])=>items.forEach(([k,l])=>RSM.label[k]=l));
   return RSM;
 }
+const aggFmt = (k, avg, games, total) => isTot() && isCount(k) ? num(aggv(k, avg, games, total), k==='distance_km' ? 1 : 0) : rsFmt(k, avg);
 const rsFmt = (k, v) => v==null ? '–' : k.startsWith('pct_') ? num(v,1)+'%' : k.startsWith('avg_dist') ? num(v/100,1)+' m' : k==='avg_speed' || k.endsWith('_shot_speed') || k==='max_goal_speed' || k==='max_hit_speed' ? num(v,0) : k==='distance_km' ? num(v,2) : num(v,1);
 // +/- coloured by whether it's good for "us" (neutral stats stay uncoloured)
 const rsSign = (k, d) => { if (d==null) return '–'; const txt = (d>0?'+':'')+rsFmt(k, d);
@@ -2582,10 +2601,10 @@ async function renderHome(){
   const vs = k => avg[k]==null || lob[k]==null ? '' : `<span class="${avg[k]>=lob[k]?'up':'down'}">${avg[k]>=lob[k]?'+':''}${(avg[k]-lob[k]).toFixed(2)}</span> vs lobby`;
   const tile = (lab, val, sub='', go='') => `<div class="card tile ${go?'click':''}" ${go?`data-go-stat="${go}"`:''}><div class="label">${lab}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
   const streak = s.streak.kind ? `<span class="${s.streak.kind==='W'?'up':'down'}">${s.streak.n} ${s.streak.kind==='W'?'win':'loss'} streak</span>` : '';
+  const kt = (k, lab) => isTot() ? tile(lab, s.totals[k] ?? '–', `${num(avg[k],2)} per game`, k) : tile(lab + ' / game', num(avg[k],2), vs(k), k);
   const keyTiles = [
     tile('Win rate', s.win_rate!=null ? s.win_rate+'%' : '–', `${s.wins}W – ${s.losses}L · ${streak}`),
-    tile('Goals / game', num(avg.goals,2), vs('goals'), 'goals'), tile('Assists / game', num(avg.assists,2), vs('assists'), 'assists'),
-    tile('Saves / game', num(avg.saves,2), vs('saves'), 'saves'), tile('Shots / game', num(avg.shots,2), vs('shots'), 'shots'),
+    kt('goals', 'Goals'), kt('assists', 'Assists'), kt('saves', 'Saves'), kt('shots', 'Shots'),
     tile('Shooting %', s.shooting_pct!=null ? s.shooting_pct+'%' : '–', `${s.totals.goals} of ${s.totals.shots} shots`, 'shooting_pct'),
     s.goal_participation ? tile('Goal participation', s.goal_participation.pct+'%', `${s.goal_participation.involved} of ${s.goal_participation.team_goals} team goals`, 'goal_part') : '',
     tile('MVPs', s.mvps, s.wins ? `${Math.round(100*s.mvps/s.wins)}% of wins` : ''),
@@ -2621,7 +2640,7 @@ async function renderHome(){
       <div class="mid"><div class="who">${esc(s.me_display || 'You')}</div><div class="meta"><b>${s.win_rate ?? '–'}%</b> win rate · ${s.games} games</div></div>
       <div class="side l"><div class="num">${s.losses}</div><div class="cap">Losses</div></div></div>
     ${now || last ? `<h3 class="sect">Right now</h3><div class="grid two" style="margin-top:0">${now}${last}</div>` : ''}
-    <h3 class="sect">Key numbers</h3><div class="grid tiles">${keyTiles}</div>
+    <div class="row" style="align-items:center;gap:12px"><h3 class="sect" style="margin-right:auto">Key numbers</h3>${aggToggle()}</div><div class="grid tiles">${keyTiles}</div>
     <div class="card" style="margin-top:12px"><div class="row" style="gap:10px;flex-wrap:wrap"><b>Form</b><span class="hint">last 10 games, newest on the right</span><div class="form">${form}</div></div></div>
     <h3 class="sect">Pinned stats</h3>${pinned ? `<div class="grid tiles">${pinned}</div>` : `<div class="card"><div class="hint">Star (☆) any stat on the Stats page to pin it here.</div></div>`}`;
   v.insertAdjacentHTML('beforeend', '<div id="focusBox"></div>');

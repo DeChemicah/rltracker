@@ -194,6 +194,16 @@ TEAM_SUM = {"big_pads", "small_pads", "stolen", "overfill", "jumps", "double_jum
 TEAM_MAX = {"max_hit_speed", "max_shot_speed", "max_goal_speed"}
 
 
+def sum_of(players: list[dict]) -> dict:
+    """Totals of every replay stat over the given player entries (for the per game / totals switch)."""
+    rows = [p["rstats"] for p in players if has(p)]
+    out = {}
+    for k in KEYS:
+        vals = [r[k] for r in rows if r.get(k) is not None]
+        out[k] = round(sum(vals), 2) if vals else None
+    return out
+
+
 def avg_of(players: list[dict]) -> dict:
     """Per-player average of every replay stat over the given player entries."""
     rows = [p["rstats"] for p in players if has(p)]

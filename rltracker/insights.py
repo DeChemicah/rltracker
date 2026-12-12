@@ -1647,6 +1647,7 @@ def profile(key: str) -> dict | None:
     rec_without = {"games": aw + al, "wins": aw, "losses": al, "win_rate": _rate(aw, aw + al)}
     allp = [p for _m, _ti, p in apps]
     averages = {k: _avg([p["stats"].get(k) for p in allp]) for k in TRACKED_STATS}
+    totals = {k: sum(v for p in allp if (v := p["stats"].get(k)) is not None) for k in TRACKED_STATS}
     bests = {}
     for k in TRACKED_STATS:
         ranked_ = sorted((x for x in apps if (x[2]["stats"].get(k) or 0) > 0), key=lambda x: -x[2]["stats"][k])[:3]
@@ -1679,7 +1680,7 @@ def profile(key: str) -> dict | None:
         "key": key, "label": label, "alias": alias, "is_me": stats.is_me_key(key),
         "names": sorted(names, key=lambda n: -names[n]),
         "games": len(apps), "with": rec_with, "against": rec_against, "without": rec_without, "mvps": mvps,
-        "averages": averages, "bests": bests,
+        "averages": averages, "totals": totals, "bests": bests,
         "share": {k: round(100 * sum(v) / len(v), 1) for k, v in share.items() if v},
         "recent": recent,
         "rstats": rstats, "rstats_games": len(rgames), "rstats_labels": RS.meta(), "heat": heat, "rotation": rotation,
@@ -1754,7 +1755,7 @@ def compare_players(a: str, b: str, last: int = 0, frm: str = "", to: str = "",
             "goal_part": (stats.goal_participation([(p, m["teams"][ti]) for m, ti, p, _r in A]) or {}).get("pct"),
             "avg": avg, "totals": tot, "team_diff": diff, "share": share,
             "best": {k: max((p["stats"].get(k) or 0 for _m, _ti, p, _r in A), default=None) for k in TRACKED_STATS},
-            "replay_games": len(rp), "replay": RS.avg_of(rp),
+            "replay_games": len(rp), "replay": RS.avg_of(rp), "replay_totals": RS.sum_of(rp),
             "first": A[0][0]["played_at"] if A else None, "last": A[-1][0]["played_at"] if A else None,
             "_ids": {m["id"]: (ti, p, r) for m, ti, p, r in A},
         }

@@ -720,6 +720,7 @@ def team(lineup: str = "", size: str = "all", ranked: str = "all") -> dict:
             "key": e["key"], "label": e["label"], "name": e["name"], "is_me": e["is_me"],
             "games": e["games"], "wins": e["wins"], "mvps": e["mvps"],
             "avg": {k: avg(e["_v"][k]) for k in keys},
+            "totals": {k: (round(sum(e["_v"][k]), 2) if e["_v"][k] else None) for k in keys},  # the per game / totals switch
             "share": {k: (round(100 * sum(e["_share"][k]) / len(e["_share"][k]), 1) if e["_share"][k] else None) for k in keys},
             "role": play_style({k: (sum(v) / len(v) if v else None) for k, v in e["_rel"].items()}),
         })
@@ -902,8 +903,9 @@ def records(player: str = "universal", top: int = 5, start: str = "", end: str =
         ]
         out = {}
         for name, fn, pick in cats:
-            # ties go to the most recent game
-            g = pick(rows, key=lambda g: (fn(g), g["played_at"]) if pick is max else (fn(g), [-ord(ch) for ch in g["played_at"]]))
+            # ties go to the first game that set the record
+            best = pick(fn(g) for g in rows)
+            g = min((g for g in rows if fn(g) == best), key=lambda g: g["played_at"])
             out[name] = gentry(g, fn(g))
         game_records.append({"key": k, "label": lab, "records": out})
 
@@ -975,7 +977,7 @@ def _team_replay(pool: list[dict], plist: list[dict]) -> dict:
     wins = [r for r in rows if r["result"] == "W"]
     losses = [r for r in rows if r["result"] == "L"]
     players = [{"key": e["key"], "label": e["label"], "is_me": e["is_me"], "games": len(per_player[e["key"]]),
-                "avg": RS.avg_of(per_player[e["key"]]),
+                "avg": RS.avg_of(per_player[e["key"]]), "totals": RS.sum_of(per_player[e["key"]]),
                 "heat": RP.avg_heat([p.get("rheat") for p in per_player[e["key"]]])} for e in plist if e["key"] in per_player]
 
     def rot(sel):

@@ -264,3 +264,16 @@ details.about summary:hover{color:var(--text)}
 .acct .acct-stats b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acct .acct-stats span{font-size:12px;opacity:.7}
 @media (max-width:600px){.acct .acct-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* per game / totals switch */
+.chips.aggt{display:inline-flex;margin:0;flex:0 0 auto}
+.chips.aggt button{padding:3px 10px;font-size:12px}
+/* game mode tags (Records) */
+.mtag{display:inline-block;flex:none;box-sizing:border-box;width:34px;height:20px;line-height:20px;padding:0;margin:0 2px;text-align:center;
+  font-family:var(--display);font-style:italic;font-weight:900;font-size:12px;color:#0b0e14;vertical-align:middle;white-space:nowrap}
+.mtag.m1{background:#a78bfa}.mtag.m2{background:#38bdf8}.mtag.m3{background:#a3e635}.mtag.m4{background:#f472b6}.mtag.mx{background:#94a3b8}
+/* record lists: fixed columns (value · name · date · mode · result), so the date, mode tag and W/L badge sit at
+   exactly the same place on every row */
+.rec-list .rl{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) auto 34px 24px;column-gap:8px;align-items:center}
+.rec-list .rl .rd{margin:0;justify-self:end;text-align:right}
+.rec-list .rl .mtag{margin:0;width:34px}
+.rec-list .rl .res{transform:none;box-sizing:border-box;width:24px;min-width:0;height:20px;line-height:20px;padding:0;font-size:13px;text-align:center}
