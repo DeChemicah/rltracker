@@ -156,6 +156,12 @@ def api_stat_table():
     return jsonify(insights.stat_table(**_dash_args()))
 
 
+@app.get("/api/stat_trend")
+def api_stat_trend():
+    keys = [k for k in request.args.get("keys", "").split(",") if k]
+    return jsonify(insights.stat_trend(keys, request.args.get("subject", "me"), **_dash_args()))
+
+
 @app.get("/api/stat_detail")
 def api_stat_detail():
     return jsonify(insights.stat_detail(request.args.get("key", ""), **_dash_args()))

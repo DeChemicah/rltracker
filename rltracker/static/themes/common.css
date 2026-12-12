@@ -277,3 +277,10 @@ details.about summary:hover{color:var(--text)}
 .rec-list .rl .rd{margin:0;justify-self:end;text-align:right}
 .rec-list .rl .mtag{margin:0;width:34px}
 .rec-list .rl .res{transform:none;box-sizing:border-box;width:24px;min-width:0;height:20px;line-height:20px;padding:0;font-size:13px;text-align:center}
+/* Any stat over time: picker labels */
+.otl{font-size:12px;color:var(--muted);line-height:1.6} .otl select{min-width:150px}
+.otgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px;margin-top:12px}
+.otp{min-width:0} .otpick{border:1px dashed var(--line,rgba(255,255,255,.15));padding:14px;align-self:start}
+.otres{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.otpp{background:var(--panel2);color:var(--text);border:1px solid transparent;padding:5px 10px;cursor:pointer;font:inherit;font-size:13px}
+.otpp:hover{border-color:var(--c2,#4dd4e6)} .otpp .hint{display:inline}

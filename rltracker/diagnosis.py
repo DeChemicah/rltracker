@@ -117,8 +117,12 @@ def xg_summary(games: list[dict], disp: str | None) -> dict:
     tm = {"for": [0.0, 0, 0], "against": [0.0, 0, 0]}  # xg, goals, shots
     per = {k: [0.0, 0, 0, 0] for k, _l in mem}           # xg, goals, shots, games
     big_missed = []
-    for m in games:
+    trend = []  # one row per game, oldest first: your and your team's chances vs goals
+    for m in sorted(games, key=lambda m: m["played_at"]):
         ci = _ci(m)
+        row = {"id": m["id"], "t": m["played_at"], "result": m["result"], "xg": 0.0, "goals": 0, "shots": 0,
+               "txg": 0.0, "tgoals": 0, "tshots": 0, "axg": 0.0, "agoals": 0, "ashots": 0}
+        trend.append(row)
         names = {_rname(p): k for k, _l in mem if (p := _player(m, k))}
         for k, _l in mem:
             if _player(m, k):
@@ -131,7 +135,15 @@ def xg_summary(games: list[dict], disp: str | None) -> dict:
             tm[side][0] += x
             tm[side][1] += _scored(s)
             tm[side][2] += 1
+            pre = "t" if side == "for" else "a"
+            row[pre + "xg"] += x
+            row[pre + "goals"] += _scored(s)
+            row[pre + "shots"] += 1
             k = names.get(s.get("name")) if side == "for" else None
+            if k == "me":
+                row["xg"] += x
+                row["goals"] += _scored(s)
+                row["shots"] += 1
             if k:
                 per[k][0] += x
                 per[k][1] += _scored(s)
@@ -148,7 +160,8 @@ def xg_summary(games: list[dict], disp: str | None) -> dict:
             "players": [{"key": k, "label": lab[k], "xg": round(v[0], 1), "goals": v[1], "shots": v[2], "games": v[3],
                          "xg_pg": round(v[0] / v[3], 2) if v[3] else None, "per_shot": round(v[0] / v[2], 3) if v[2] else None,
                          "diff": round(v[1] - v[0], 1)} for k, v in per.items() if v[3]],
-            "big_chances_missed": sorted(big_missed, key=lambda x: -x["xg"])[:8]}
+            "big_chances_missed": sorted(big_missed, key=lambda x: -x["xg"])[:8],
+            "trend": [{k: round(v, 3) if isinstance(v, float) else v for k, v in r.items()} for r in trend if r["tshots"] or r["ashots"]]}
 
 
 # ---------------------------------------------------------------- goal causes and kinds

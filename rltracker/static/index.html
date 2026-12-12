@@ -999,13 +999,14 @@ async function renderDashExtras(){
     + sec('fatigue', 'Fatigue & tilt', fatigueHtml(d.fatigue)) + sec('goaltiming', 'When goals happen', goalTimingHtml(d.goal_timing))
     + sec('consistency', 'Consistency', consistencyHtml(d.consistency)) + sec('tags', 'Tags', tagsHtml(d.tags)) + sec('when', 'When you play', whenHtml(d.time)) + sec('calendar', 'Calendar', `
     <h3 class="sect">Calendar</h3>
-    <div class="card">${calendarHtml(d.calendar)}</div>`) + sec('rivals', 'Rivals', `
+    <div class="card">${calendarHtml(d.calendar)}</div>`) + sec('overtime', 'Any stat over time', `<h3 class="sect">Any stat over time</h3><div class="card" id="otBody"><div class="hint">Loading…</div></div>`) + sec('rivals', 'Rivals', `
     <h3 class="sect">Rivals</h3>
     <div class="card">${d.rivals.length ? `<table><tr><th>Opponent</th><th>Games</th><th>${esc(yourW())} record</th><th></th></tr>
       ${d.rivals.map(r=>`<tr><td class="nm">${P(r.key, r.label)}</td><td>${r.games}</td><td><span class="up">${r.wins}W</span> – <span class="down">${r.losses}L</span></td><td style="width:35%">${wrBar(r.win_rate, r.games)}</td></tr>`).join('')}</table>`
       : '<div class="hint">Nobody has shown up against you twice yet.</div>'}</div>`);
   applyDashLayout();
   renderDiagnosis();
+  renderOverTime();
   drawDashPads(d.replay && d.replay.pads);
   drawHeats($('#view'));
   drawConsistency(d.consistency);
@@ -1138,7 +1139,7 @@ async function renderDiagnosis(){
   if (state.view !== 'stats') return;
   DG.d = d;
   const put = (id, html) => { const el = $('#dg_'+id); if (el) el.innerHTML = html; };
-  put('conceded', concededHtml(d.goals)); put('scored', scoredHtml(d.goals)); put('xg', xgHtml(d.xg));
+  put('conceded', concededHtml(d.goals)); put('scored', scoredHtml(d.goals)); put('xg', xgHtml(d.xg)); drawXgTrend(d.xg);
   put('teamplay', teamPlayHtml(d.team)); put('roles', rolesHtml(d.team)); put('giveaways', givesHtml(d.team));
   put('cutmap', cutMapHtml(d.rotation)); put('scorestate', scoreStateHtml(d.rotation)); put('mechanics', mechanicsHtml(d.mechanics));
   put('kickspawn', kickSpawnHtml(d.kickoffs)); put('defending', defendingHtml(d.defending)); put('opponents', opponentsHtml(d.opponents));
@@ -1200,8 +1201,170 @@ function xgHtml(x){
       ${tile('Against: goals vs xG', `${A.goals} <span class="hint">/ ${num(A.xg,1)}</span>`, `${diff(A.diff)} · ${num(A.xg_pg,2)} xG a game`)}
       ${tile('Chance quality', `${Math.round(100*(F.per_shot||0))}%`, `avg shot · theirs ${Math.round(100*(A.per_shot||0))}%`)}</div>
     <div class="srnote" style="margin-top:10px">${make} ${fin} ${sv}</div>
+    ${(x.trend||[]).length >= 4 ? `<div class="card" style="margin-top:12px"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <h3 style="margin:0">Over time</h3><div class="chips" id="xgWho">${[['me', isMe()?'You':esc(yourW())],['team','Your team'],['against','Against you']].map(([k,l])=>`<button class="chip ${(DG.xgw||'me')===k?'on':''}" data-xgw="${k}">${l}</button>`).join('')}</div></div>
+      <div class="srnote" id="xgTrendNote" style="margin-top:10px"></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:10px">
+        <div><div class="hint" style="margin-bottom:4px">Goals vs expected goals per game (rolling average)</div><div style="height:220px"><canvas id="xgTrend"></canvas></div></div>
+        <div><div class="hint" style="margin-bottom:4px">Finishing: running total of goals minus xG · chance quality (xG per shot)</div><div style="height:220px"><canvas id="xgFin"></canvas></div></div></div>
+      <div class="hint" style="margin-top:6px">Rolling average over the last <span id="xgWin">10</span> games with a replay. Running total going up = scoring more than the chances were worth; going down = missing chances (or, for "Against you", their shots going in more than they should). Click a point to open that game.</div></div>` : ''}
     <div class="card" style="margin-top:12px"><h3>By player</h3><div style="overflow-x:auto"><table class="stt"><tr><th class="l">Player</th><th>Shots</th><th>xG</th><th>Goals</th><th>vs xG</th><th>xG / game</th><th>Per shot</th></tr>${pl}</table></div></div>${miss}
     <div class="hint" style="margin-top:8px">xG = how likely each shot was to go in, from where it was taken, how much of the goal was open, its speed and height, and how many defenders were goal-side. The model learns from all ${x.model_shots} shots in your games (${x.model_goals} goals), so it fits your lobbies. Above xG = finishing better than the chances; below = missing chances.</div>`;
+}
+// ---- Any stat over time: pick one or two stats, for you / your team / a teammate, with the lobby and opponent strength.
+// A second chart can show the same picks for someone else (searchable, with the people you play with most suggested).
+const OT = (()=>{ const d = { a:'score', b:'', subj:'me', win:10, lobby:true, opp:true, cmp:'' };
+  try { return Object.assign(d, JSON.parse(localStorage.getItem('rltracker.overtime') || '{}')); } catch(e){ return d; } })();
+const otSave = () => { try { localStorage.setItem('rltracker.overtime', JSON.stringify(OT)); } catch(e){} };
+let otCharts = [], otViewers = null, otSeq = 0;
+async function otPeople(){
+  if (state.meta && state.meta.allViewers && state.meta.allViewers.length) return state.meta.allViewers;
+  if (!otViewers) { try { otViewers = (await api('/api/summary')).viewers || []; } catch(e){ otViewers = []; } }
+  return otViewers;
+}
+async function renderOverTime(){
+  const host = $('#otBody'); if (!host) return;
+  const card = host.closest('.dcard'); if (card && card.style.display === 'none') return;
+  const seq = ++otSeq, keys = encodeURIComponent([OT.a, OT.b].filter(Boolean).join(','));
+  const q2 = () => { const q = new URLSearchParams(dashQ()); q.set('who', OT.cmp); return q.toString(); };
+  let d, d2 = null, people;
+  try {
+    [d, d2, people] = await Promise.all([
+      api(`/api/stat_trend?keys=${keys}&subject=${encodeURIComponent(OT.subj)}&${dashQ()}`),
+      OT.cmp ? api(`/api/stat_trend?keys=${keys}&subject=me&${q2()}`).catch(()=>null) : null,
+      otPeople()]);
+  } catch(e){ host.innerHTML = '<div class="bad">Could not load this. Restart RL Tracker if it was just updated.</div>'; return; }
+  if (!$('#otBody') || seq !== otSeq) return;
+  if (OT.subj !== 'me' && OT.subj !== 'team' && !d.mates.some(m=>m.key===OT.subj)) { OT.subj = 'me'; otSave(); return renderOverTime(); }
+  const info = Object.fromEntries(d.stats.map(x=>[x.key, x]));
+  const fmt = (k, v) => { if (v==null) return '–'; const s = info[k] || {}; return s.pct_unit ? num(v,1)+'%' : k==='score' || Math.abs(v) >= 100 ? num(v,0) : num(v,2); };
+  const groups = [...new Set(d.stats.map(x=>x.group))];
+  const opts = (sel, none) => (none ? `<option value="">— none —</option>` : '') + groups.map(g=>`<optgroup label="${esc(g)}">${d.stats.filter(x=>x.group===g).map(x=>`<option value="${x.key}" ${x.key===sel?'selected':''}>${esc(x.label)}</option>`).join('')}</optgroup>`).join('');
+  const who = isMe() ? 'You' : esc(yourW());
+  const subjOpts = [['me', who], ['team', isMe() ? 'Your team (avg player)' : 'Their team (avg player)'], ...d.mates.filter(m=>m.key!=='me' || !isMe()).map(m=>[m.key, `${m.label} (${m.games} games)`])];
+  const mainName = OT.subj === 'me' ? who : OT.subj === 'team' ? (isMe() ? 'Your team' : 'Their team') : (subjOpts.find(x=>x[0]===OT.subj)?.[1] || '').replace(/ \(.*\)$/, '');
+  const cmpP = OT.cmp ? people.find(p=>p.key===OT.cmp) : null;
+  const cmpName = cmpP ? (cmpP.key === 'me' ? 'You' : cmpP.label) : OT.cmp.replace(/^@/, '');
+  // suggestions: the people with the most games, minus whoever the first chart already shows
+  const shown = new Set([state.who, OT.subj === 'me' ? state.who : OT.subj]);
+  const pool = people.filter(p=>!shown.has(p.key));
+  const top = [...pool].sort((a,b)=>b.games-a.games).slice(0, 6);
+  const panel = (id, title, extra='') => `<div class="otp"><div class="row" style="gap:8px;align-items:center"><b>${esc(title)}</b>${extra}</div>
+      <div class="srnote" id="${id}Note" style="margin-top:8px"></div><div style="height:280px;margin-top:8px"><canvas id="${id}"></canvas></div></div>`;
+  const pickHtml = `<div class="otp otpick"><b>Compare with someone else</b>
+      <div class="hint" style="margin:4px 0 8px">Same stats, smoothing and overlays, for another player (their games: with you, against you, or shared by them).</div>
+      <input id="otQ" class="e" placeholder="Search by name…" autocomplete="off" style="width:100%;max-width:320px">
+      <div id="otR" class="otres"></div></div>`;
+  host.innerHTML = `<div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <label class="otl">Stat<br><select id="otA">${opts(OT.a)}</select></label>
+      <label class="otl">Compare with<br><select id="otB">${opts(OT.b, true)}</select></label>
+      <label class="otl">Who<br><select id="otS">${subjOpts.map(([k,l])=>`<option value="${esc(k)}" ${k===OT.subj?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="otl">Smoothing<br><select id="otW">${[[1,'Every game'],[5,'5-game avg'],[10,'10-game avg'],[20,'20-game avg']].map(([v,l])=>`<option value="${v}" ${+OT.win===v?'selected':''}>${l}</option>`).join('')}</select></label>
+      <span class="chips aggt"><button class="${OT.lobby?'on':''}" id="otL" title="Show the lobby average as a dashed line">Lobby average</button><button class="${OT.opp?'on':''}" id="otO" title="Show how tough the other team was, as grey bars">Opponent strength</button></span></div>
+    <div class="otgrid">${panel('otChart', mainName)}${OT.cmp ? panel('otChart2', cmpName, `<button class="btn sm" id="otSwap" title="Pick someone else">Change</button><button class="btn sm" id="otX" title="Remove this chart">✕</button>`) : pickHtml}</div>
+    <div class="hint" style="margin-top:6px">Lines are rolling averages (up to the smoothing you pick). Lobby = the average of everyone else in those games${OT.subj==='team'?' (for your team: the other team)':''}. Opponent strength (grey bars) = how good the other team's scoreboard stats were against the average player in that mode: 60 is an average lobby, higher is tougher. With two charts, both use the same scale so they compare directly. Click a point to open that game.</div>`;
+  $('#otA').onchange = e => { OT.a = e.target.value; if (OT.b === OT.a) OT.b = ''; otSave(); renderOverTime(); };
+  $('#otB').onchange = e => { OT.b = e.target.value === OT.a ? '' : e.target.value; otSave(); renderOverTime(); };
+  $('#otS').onchange = e => { OT.subj = e.target.value; otSave(); renderOverTime(); };
+  $('#otW').onchange = e => { OT.win = +e.target.value; otSave(); renderOverTime(); };
+  $('#otL').onclick = () => { OT.lobby = !OT.lobby; otSave(); renderOverTime(); };
+  $('#otO').onclick = () => { OT.opp = !OT.opp; otSave(); renderOverTime(); };
+  if (OT.cmp) {
+    $('#otX').onclick = () => { OT.cmp = ''; otSave(); renderOverTime(); };
+    $('#otSwap').onclick = () => { OT.cmp = ''; otSave(); renderOverTime().then(()=>$('#otQ') && $('#otQ').focus()); };
+  } else {
+    const list = qv => { const s = qv.trim().toLowerCase();
+      const res = s ? pool.filter(p=>p.label.toLowerCase().includes(s)).sort((a,b)=>(a.label.toLowerCase().startsWith(s) ? 0 : 1) - (b.label.toLowerCase().startsWith(s) ? 0 : 1) || b.games-a.games).slice(0, 8) : top;
+      $('#otR').innerHTML = (s ? '' : '<div class="hint" style="width:100%;margin-bottom:2px">Suggested: who you play with most</div>') +
+        (res.length ? res.map(p=>`<button class="otpp" data-otp="${esc(p.key)}">${esc(p.key==='me' ? 'You' : p.label)}<span class="hint"> · ${p.games} g</span></button>`).join('') : '<div class="hint">Nobody by that name (people show up here once they are in 3+ of your games).</div>');
+      $('#otR').querySelectorAll('[data-otp]').forEach(b=>b.onclick=()=>{ OT.cmp = b.dataset.otp; otSave(); renderOverTime(); }); };
+    list(''); $('#otQ').oninput = e => list(e.target.value);
+    $('#otQ').onkeydown = e => { if (e.key === 'Enter') { const f = $('#otR [data-otp]'); if (f) f.click(); } };
+  }
+  otCharts.forEach(c=>{ c.destroy(); const i = charts.indexOf(c); if (i >= 0) charts.splice(i, 1); }); otCharts = [];
+  const w = Math.max(1, +OT.win || 1);
+  const roll = arr => arr.map((_,i)=>{ const s = arr.slice(Math.max(0, i-w+1), i+1).filter(v=>v!=null); return s.length ? +(s.reduce((p,q)=>p+q,0)/s.length).toFixed(3) : null; });
+  const pal = themePalette(), lb = k => (info[k]||{}).label || k;
+  const build = (dd, name, lobbyName) => { const sr = dd.series, ds = [];
+    dd.keys.forEach((k, i) => { const col = pal[i === 0 ? 0 : 1], ax = i === 0 ? 'y' : 'y1';
+      ds.push({ label: `${name}: ${lb(k)}`, data: roll(sr.map(r=>r.v[k])), borderColor: col, backgroundColor: col, tension:.3, yAxisID: ax,
+        pointRadius: w === 1 ? 3 : 0, pointBackgroundColor: w === 1 ? sr.map(r=>r.result==='W'?cssVar('--win'):cssVar('--loss')) : col, spanGaps:true });
+      if (OT.lobby) ds.push({ label: `${lobbyName}: ${lb(k)}`, data: roll(sr.map(r=>r.lobby[k])), borderColor: col, backgroundColor: 'transparent', borderDash:[5,4], borderWidth:1.5, tension:.3, pointRadius:0, yAxisID: ax, spanGaps:true }); });
+    if (OT.opp) ds.push({ type:'bar', label:'Opponent strength', data: sr.map(r=>r.strength), backgroundColor:'rgba(148,163,184,.16)', borderWidth:0, barPercentage:1, categoryPercentage:1, yAxisID:'y2', order:99 });
+    return ds; };
+  const sets = [[d, 'otChart', mainName, OT.subj==='team' ? 'Opponents' : 'Lobby']];
+  if (OT.cmp && d2) sets.push([d2, 'otChart2', cmpName, 'Lobby']);
+  const built = sets.map(([dd, id, name, ln]) => ({ dd, id, ds: build(dd, name, ln) }));
+  // shared scales when there are two charts
+  const range = ax => { const vs = built.flatMap(b=>b.ds.filter(x=>x.yAxisID===ax).flatMap(x=>x.data)).filter(v=>v!=null);
+    if (!vs.length) return {}; let lo = Math.min(...vs), hi = Math.max(...vs); const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.1 || 1; return { suggestedMin: Math.max(lo >= 0 ? 0 : -Infinity, lo - pad), suggestedMax: hi + pad }; };
+  const R = built.length > 1 ? { y: range('y'), y1: range('y1') } : { y: {}, y1: {} };
+  const third = n => Math.max(1, Math.floor(n / 3)), avg = a => { const s = a.filter(v=>v!=null); return s.length ? s.reduce((p,q)=>p+q,0)/s.length : null; };
+  for (const { dd, id, ds } of built) {
+    const sr = dd.series, cv = $('#'+id), note = $('#'+id+'Note'); if (!cv) continue;
+    if (sr.length < 2) { cv.parentElement.innerHTML = `<div class="hint" style="padding:20px 0">Not enough games with this stat${(info[OT.a]||{}).group!=='Scoreboard' ? ' (replay stats need games with a replay)' : ''}.</div>`; note.remove(); continue; }
+    otCharts.push(new Chart(cv, { type:'line', data:{ labels: sr.map(r=>fmtDate(r.t)), datasets: ds },
+      options:{ maintainAspectRatio:false, interaction:{mode:'index', intersect:false},
+        plugins:{ tooltip:{ callbacks:{ label: c => { const x = c.dataset; if (x.yAxisID === 'y2') return `Opponent strength: ${c.raw ?? '–'}`; const k = x.yAxisID === 'y' ? dd.keys[0] : dd.keys[1]; return `${x.label}: ${fmt(k, c.raw)}`; } } } },
+        scales:{ x:{ticks:{display:false}}, y:{ title:{display:true, text: lb(dd.keys[0])}, ...R.y },
+          y1:{ display: dd.keys.length > 1, position:'right', grid:{drawOnChartArea:false}, title:{display:true, text: dd.keys[1] ? lb(dd.keys[1]) : ''}, ...R.y1 },
+          y2:{ display:false, min:0, max:100 } },
+        onClick:(e,els)=>{ if (els[0]) openGame(sr[els[0].index].id); } } }));
+    // first third vs latest third, in words
+    const n = sr.length, t = third(n);
+    const parts = dd.keys.map(k => { const s = info[k] || {}, A = avg(sr.slice(0, t).map(r=>r.v[k])), B = avg(sr.slice(-t).map(r=>r.v[k]));
+      if (A == null || B == null) return '';
+      const ch = A ? (B - A) / Math.abs(A) : 0, flat = Math.abs(ch) < 0.05, better = s.lower_better ? B < A : B > A;
+      return `<b>${esc(s.label)}</b>: ${fmt(k, A)} → ${fmt(k, B)} ${flat ? '<span class="hint">(about the same)</span>' : `<span class="${better?'up':'down'}">(${ch>0?'+':''}${Math.round(ch*100)}%${s.lower_better?', lower is better':''})</span>`}`; }).filter(Boolean);
+    const sA = avg(sr.slice(0, t).map(r=>r.strength)), sB = avg(sr.slice(-t).map(r=>r.strength));
+    const ctx = sA != null && sB != null && Math.abs(sB - sA) >= 3 ? ` Opponents got <b>${sB > sA ? 'tougher' : 'easier'}</b> (${num(sA,0)} → ${num(sB,0)}).` : '';
+    note.innerHTML = `<b>${n} games · first ${t} vs latest ${t}:</b> ${parts.join(' · ')}.${ctx}`;
+  }
+  otCharts.forEach(c=>charts.push(c));
+}
+// xG over time: rolling goals vs xG, a running goals-minus-xG line and chance quality (xG per shot)
+let xgCharts = [];
+function drawXgTrend(x){
+  xgCharts.forEach(c=>{ c.destroy(); const i = charts.indexOf(c); if (i >= 0) charts.splice(i, 1); }); xgCharts = [];
+  const rows = (x && x.trend) || [], a = $('#xgTrend'), b = $('#xgFin');
+  if (!a || !b || rows.length < 4) return;
+  const w = DG.xgw || 'me', pre = w === 'me' ? '' : w === 'team' ? 't' : 'a';
+  const ok = rows;
+  const G = ok.map(r=>r[pre+'goals']), X = ok.map(r=>r[pre+'xg']), S = ok.map(r=>r[pre+'shots']);
+  const n = Math.max(3, Math.min(10, Math.round(ok.length / 4)));
+  $('#xgWin').textContent = n;
+  const roll = arr => arr.map((_,i)=>{ const s = arr.slice(Math.max(0,i-n+1), i+1); return s.reduce((p,q)=>p+q,0)/s.length; });
+  const rollPer = () => X.map((_,i)=>{ const lo = Math.max(0,i-n+1), xs = X.slice(lo,i+1).reduce((p,q)=>p+q,0), ss = S.slice(lo,i+1).reduce((p,q)=>p+q,0); return ss ? 100*xs/ss : null; });
+  let run = 0; const cum = G.map((g,i)=>(run += g - X[i]));
+  const pal = themePalette(), gc = w === 'against' ? cssVar('--loss') : cssVar('--win');
+  const labels = ok.map(r=>fmtDate(r.t)), click = (ev,els)=>{ if (els[0]) openGame(ok[els[0].index].id); };
+  const base = { maintainAspectRatio:false, interaction:{mode:'index', intersect:false}, onClick:click };
+  xgCharts.push(new Chart(a, { type:'line', data:{ labels, datasets:[
+      { label:'Goals', data:roll(G).map(v=>+v.toFixed(2)), borderColor:gc, backgroundColor:gc, tension:.3, pointRadius:0 },
+      { label:'xG', data:roll(X).map(v=>+v.toFixed(2)), borderColor:pal[0], backgroundColor:pal[0], tension:.3, pointRadius:0, borderDash:[5,4] } ] },
+    options:{ ...base, scales:{ x:{ticks:{display:false}}, y:{min:0, title:{display:true,text:'per game'}} } } }));
+  xgCharts.push(new Chart(b, { type:'line', data:{ labels, datasets:[
+      { label:'Goals − xG (running)', data:cum.map(v=>+v.toFixed(2)), borderColor:pal[1], backgroundColor:'transparent', tension:.25, pointRadius:0, yAxisID:'y',
+        fill:{ target:'origin', above:'rgba(47,211,138,.15)', below:'rgba(255,90,110,.15)' } },
+      { label:'Chance quality (xG per shot)', data:rollPer().map(v=>v==null?null:+v.toFixed(1)), borderColor:pal[2], backgroundColor:pal[2], tension:.3, pointRadius:0, borderDash:[3,3], yAxisID:'y1' } ] },
+    options:{ ...base, scales:{ x:{ticks:{display:false}}, y:{title:{display:true,text:'goals above xG'}}, y1:{position:'right', min:0, grid:{drawOnChartArea:false}, ticks:{callback:v=>v+'%'}, title:{display:true,text:'xG per shot'}} } } }));
+  xgCharts.forEach(c=>charts.push(c));
+  // first half vs second half, in words
+  const half = Math.floor(ok.length / 2), sum = (arr, lo, hi) => arr.slice(lo, hi).reduce((p,q)=>p+q,0);
+  const part = (lo, hi) => { const g = sum(G,lo,hi), xg = sum(X,lo,hi), sh = sum(S,lo,hi), k = hi - lo;
+    return { q: sh ? 100*xg/sh : null, fin: (g - xg) / k, xpg: xg / k }; };
+  const A = part(0, half), B = part(half, ok.length), who = w === 'me' ? (isMe() ? 'Your' : esc(yourW())+"'s") : w === 'team' ? "Your team's" : "The other team's";
+  const bits = [];
+  if (A.q != null && B.q != null) { const d = B.q - A.q;
+    bits.push(Math.abs(d) < 1.5 ? `${who} chance quality has held steady (about ${Math.round(B.q)}% per shot).` : `${who} chances got ${d > 0 ? 'better' : 'worse'}: ${Math.round(A.q)}% → ${Math.round(B.q)}% per shot.`); }
+  const dx = B.xpg - A.xpg; if (Math.abs(dx) >= 0.1) bits.push(`${w==='against'?'They create':'Creating'} ${dx>0?'more':'fewer'} chances: ${num(A.xpg,2)} → ${num(B.xpg,2)} xG a game.`);
+  const f = v => `${v>=0?'+':''}${num(v,2)}`, df = B.fin - A.fin;
+  bits.push(Math.abs(df) < 0.1 ? `Finishing about the same in both halves (${f(B.fin)} goals vs xG a game).` : w === 'against'
+    ? `Their finishing against you got ${df>0?'better (bad for you)':'worse (good for you)'}: ${f(A.fin)} → ${f(B.fin)} goals vs xG a game.`
+    : `Finishing got ${df>0?'better':'worse'}: ${f(A.fin)} → ${f(B.fin)} goals vs xG a game.`);
+  $('#xgTrendNote').innerHTML = `<b>Earlier ${half} games vs latest ${ok.length - half}:</b> ${bits.join(' ')}`;
+  document.querySelectorAll('#xgWho [data-xgw]').forEach(btn=>btn.onclick=()=>{ DG.xgw = btn.dataset.xgw;
+    document.querySelectorAll('#xgWho [data-xgw]').forEach(o=>o.classList.toggle('on', o === btn)); drawXgTrend(x); });
 }
 const DGF = (k, v) => v==null ? '–' : k==='recovery_s' ? num(v,1)+' s' : k.startsWith('pct_') || k==='touch_share' ? Math.round(v)+'%' : num(v, k==='boost_def' ? 0 : 2);
 function teamPlayHtml(t){
@@ -1560,7 +1723,7 @@ function applyDashLayout(){
     c.style.display = hidden.has(c.dataset.card) || (topic && !topic.includes(c.dataset.card)) ? 'none' : ''; });
   if ($('#dashCustom') && $('#dashCustom').dataset.open) renderDashCustom();
 }
-const DASH_DEFAULT = ['overview','score','recent','form','efficiency','replay','heat','pads','winconds','factors','clutch','goaltiming','changes','conceded','scored','xg','defending','challenges','teamplay','cutmap','scorestate','mechanics','passing','roles','kickspawn','giveaways','demos','opponents','fatigue','style','difficulty','consistency','tags','when','calendar','rivals'];
+const DASH_DEFAULT = ['overview','score','recent','form','efficiency','replay','heat','pads','winconds','factors','clutch','goaltiming','changes','conceded','scored','xg','defending','challenges','teamplay','cutmap','scorestate','mechanics','passing','roles','kickspawn','giveaways','demos','opponents','overtime','fatigue','style','difficulty','consistency','tags','when','calendar','rivals'];
 const DASH_TITLES = { overview:'Overview tiles', score:'Score per game · vs lobby', recent:'Recent matches · bests · teammates', form:'Form', efficiency:'Efficiency',
   replay:'Boost & movement', heat:'Heatmap', pads:'Boost pickup map', winconds:'Win conditions', factors:'What decides games', clutch:'Close games & clutch', goaltiming:'When goals happen', fatigue:'Fatigue & tilt', conceded:'How you get scored on', scored:'How goals are scored',
   xg:'Chances vs finishing (xG)', teamplay:'Team habits', roles:'Win rate by role', giveaways:'Giveaway map',
@@ -1568,7 +1731,7 @@ const DASH_TITLES = { overview:'Overview tiles', score:'Score per game · vs lob
   mechanics:'Whiffs & shot selection', kickspawn:'Kickoffs by spawn', opponents:'What beats you',
   challenges:'Risky challenges & first defender', demos:'Demos in detail', passing:'Who passes to whom',
   percentiles:'Percentiles vs your lobbies', style:'Play style radar', difficulty:'Lobby difficulty', consistency:'Consistency', tags:'Tags',
-  when:'When you play', calendar:'Calendar', rivals:'Rivals' };
+  when:'When you play', calendar:'Calendar', rivals:'Rivals', overtime:'Any stat over time' };
 async function saveDashLayout(){ try { await api('/api/settings',{method:'PUT',body:JSON.stringify({dash_layout: state.dashLayout})}); } catch(e){ toast('Could not save the layout'); } }
 function renderDashCustom(){
   const host = $('#dashCustom'); if (!host) return;
@@ -2654,7 +2817,7 @@ async function renderHome(){
 // ---- Stats: every stat in one table, plus the old dashboard split into topics
 const STATS_TABS = [['all','All stats'],['overview','Overview'],['performance','Performance'],['boost','Boost & movement'],['positioning','Positioning'],['clutch','Wins & clutch'],['diagnosis','Why goals happen'],['trends','Trends & time']];
 const TOPIC_CARDS = { overview:['overview','changes','form','score','recent'], performance:['style','consistency','efficiency','difficulty'],
-  boost:['replay','pads'], positioning:['heat'], clutch:['clutch','goaltiming','winconds','factors'], diagnosis:DG_CARDS, trends:['fatigue','when','calendar','tags','rivals'] };
+  boost:['replay','pads'], positioning:['heat'], clutch:['clutch','goaltiming','winconds','factors'], diagnosis:DG_CARDS, trends:['overtime','fatigue','when','calendar','tags','rivals'] };
 async function renderStats(){
   const v = $('#view');
   v.innerHTML = `<div class="tabbar" id="statsTabs">${STATS_TABS.map(([k,l])=>`<button data-st="${k}" class="${ST.tab===k?'on':''}">${l}</button>`).join('')}

@@ -476,8 +476,8 @@ def summary(size: str = "all", ranked: str = "all", last: int = 0, who: str = "m
             for p in t["players"]:
                 if p is m["my"]:
                     continue
-                k = ("@" + p["alias"].lower()) if p.get("alias") else norm_name(p["name"])
-                if not k:
+                k = _pkey(p)
+                if not k or k == "~":
                     continue
                 book = mates if ti == m["my_team"] else opps
                 e = book.setdefault(k, {"name": p["name"], "alias": p.get("alias"), "key": p.get("key") or k, "games": 0, "wins": 0,
@@ -567,7 +567,11 @@ def match_list() -> list[dict]:
 
 def _pkey(p: dict) -> str:
     a = (p.get("alias") or "").strip()
-    return "@" + a.lower() if a else norm_name(p["name"])
+    if a:
+        return "@" + a.lower()
+    # A name with no plain letters or digits (ℕΘƦȺℕ, ᴘɪᴋꜱʏʀʟ, a censored ****) normalises to nothing, which used to
+    # lump every such player together as one person: key those by their account instead.
+    return norm_name(p["name"]) or ("id:" + p["platform_id"] if p.get("platform_id") else "~" + (p.get("name") or "").strip())
 
 
 STYLE_NAMES = {"striker": "Striker", "keeper": "Keeper", "playmaker": "Playmaker"}

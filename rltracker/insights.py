@@ -7,7 +7,7 @@ goals are counted.
 from __future__ import annotations
 
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from . import stats, store
@@ -1341,6 +1341,56 @@ def stat_table(size="all", ranked="all", last=0, who="me", start="", end="", tag
             "wins": _avg([v for m, v in mine if m["result"] == "W"]), "losses": _avg([v for m, v in mine if m["result"] == "L"]),
         })
     return {"games": len(games), "rows": rows, "pool": {"on": pooling(), "games": len(extra)}}
+
+
+def stat_trend(keys: list[str], subject="me", size="all", ranked="all", last=0, who="me", start="", end="", tag="") -> dict:
+    """Up to two stats over time for one subject ('me' = whoever is being viewed, 'team' = the average player on
+    their team, or a teammate's key), with the lobby average and the opponents' strength for each game."""
+    from . import replay_stats as RS
+    cat = _stat_catalogue()
+    info = {k: (lab, grp, src) for k, lab, grp, src in cat}
+    keys = [k for k in keys if k in info][:2]
+    games, *_ = load(size, ranked, who=who, start=start, end=end, tag=tag)
+    if last:
+        games = games[-last:]
+    mates = Counter()
+    labels = {}
+    for m in games:
+        for p in us(m)["players"]:
+            if p is not m["my"] and p.get("key"):
+                mates[p["key"]] += 1
+                labels[p["key"]] = p.get("alias") or p["name"]
+    model = difficulty_model()
+
+    def value(rows, k):  # rows = [(player, team)]: one player's value, or the average / ratio over several
+        lab, grp, src = info[k]
+        if src == "ratio":
+            return _ratio_total(rows, k)
+        v = _avg([_stat_value(None, p, t, k, src) for p, t in rows])
+        return round(v, 3) if v is not None else None
+
+    series = []
+    for m in games:
+        if subject == "me":
+            subj = [(m["my"], us(m))]
+        elif subject == "team":
+            subj = [(p, us(m)) for p in us(m)["players"]]
+        else:
+            subj = [(p, us(m)) for p in us(m)["players"] if p is not m["my"] and p.get("key") == subject]
+        if not subj:
+            continue
+        ids = {id(p) for p, _t in subj}
+        lobby = [(p, t) for t in m["teams"] for p in t["players"] if id(p) not in ids]
+        v = {k: value(subj, k) for k in keys}
+        if all(x is None for x in v.values()):
+            continue
+        series.append({"id": m["id"], "t": m["played_at"], "result": m["result"], "playlist": m["playlist"],
+                       "strength": opp_strength(m, model), "v": v, "lobby": {k: value(lobby, k) for k in keys}})
+    return {"keys": keys, "subject": subject,
+            "stats": [{"key": k, "label": lab, "group": STAT_GROUP_NAMES.get(grp, grp), "lower_better": k in RS.LOWER_BETTER,
+                       "pct_unit": src == "ratio" or k.startswith("pct_")} for k, lab, grp, src in cat],
+            "mates": [{"key": k, "label": labels[k], "games": n} for k, n in mates.most_common() if n >= 5],
+            "series": series}
 
 
 def stat_detail(key: str, size="all", ranked="all", last=0, who="me", start="", end="", tag="") -> dict:
